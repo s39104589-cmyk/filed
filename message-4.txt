@@ -1,0 +1,4262 @@
+local function has(lib, name)
+    return type(lib) == "table" and type(lib[name]) == "function"
+end
+
+local function call(fn, ...)
+    if type(fn) ~= "function" then return false end
+    local ok, a, b, c, d = pcall(fn, ...)
+    if not ok then return false end
+    return true, a, b, c, d
+end
+
+local math_abs, math_floor, math_ceil = math.abs, math.floor, math.ceil
+local math_min, math_max = math.min, math.max
+local math_cos, math_sin, math_random = math.cos, math.sin, math.random
+local math_sqrt = math.sqrt
+local string_format, string_lower = string.format, string.lower
+local string_find, string_gsub, string_sub = string.find, string.gsub, string.sub
+local table_concat, table_remove, table_insert = table.concat, table.remove, table.insert
+
+local math_atan2 = math.atan2
+if type(math_atan2) ~= "function" then
+    math_atan2 = function(y, x)
+        if type(math.atan) == "function" then
+            local ok, v = pcall(math.atan, y, x)
+            if ok and type(v) == "number" then return v end
+            if x ~= 0 then return math.atan(y / x) + (x < 0 and (y >= 0 and math.pi or -math.pi) or 0) end
+        end
+        return 0
+    end
+end
+
+local function isNum(v)
+    return type(v) == "number" and v == v and v > -math.huge and v < math.huge
+end
+
+local function clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+local function wrap180(a)
+    a = (a + 180) % 360 - 180
+    if a > 180 then a = a - 360 elseif a < -180 then a = a + 360 end
+    return a
+end
+
+local function aimValue(a)
+    local v = math_floor(a * 10 + 0.5) / 10
+    if v > 180 then v = v - 360 elseif v < -180 then v = v + 360 end
+    return v
+end
+
+local function median(array)
+    local n = #array
+    if n == 0 then return nil end
+    local copy = {}
+    for i = 1, n do copy[i] = array[i] end
+    for i = 2, n do
+        local v = copy[i]
+        local j = i - 1
+        while j >= 1 and copy[j] > v do
+            copy[j + 1] = copy[j]
+            j = j - 1
+        end
+        copy[j + 1] = v
+    end
+    local mid = math_floor((n + 1) / 2)
+    if n % 2 == 1 then return copy[mid] end
+    return (copy[mid] + copy[mid + 1]) * 0.5
+end
+
+local function clock()
+    if type(globals) == "table" and type(globals.realtime) == "function" then
+        local ok, v = pcall(globals.realtime)
+        if ok and isNum(v) then return v end
+    end
+    if type(globals) == "table" and type(globals.curtime) == "function" then
+        local ok, v = pcall(globals.curtime)
+        if ok and isNum(v) then return v end
+    end
+    return os.clock()
+end
+
+local localPlayer = nil
+if type(entity) == "table" and type(entity.get_local_player) == "function" then
+    local ok, p = pcall(entity.get_local_player)
+    if ok then localPlayer = p end
+end
+if localPlayer == nil and type(game) == "table" then
+    local ok, players = pcall(function() return game:GetService("Players") end)
+    if ok and players ~= nil then
+        local okLocal, p = pcall(function() return players.LocalPlayer end)
+        if okLocal then localPlayer = p end
+    end
+end
+
+local get_info = has(entity, "get_info") and entity.get_info or nil
+local get_hitbox = (has(entity, "get_player_hitbox_position") and entity.get_player_hitbox_position)
+    or (has(entity, "get_hitbox_position") and entity.get_hitbox_position) or nil
+local get_anim = has(entity, "get_anim_state") and entity.get_anim_state or nil
+local get_name = has(entity, "get_player_name") and entity.get_player_name
+    or (has(entity, "get_name") and entity.get_name) or nil
+local get_angles = has(entity, "get_player_angles_deg") and entity.get_player_angles_deg or nil
+local get_lby = has(entity, "get_player_lby_deg") and entity.get_player_lby_deg or nil
+local get_twist = has(entity, "get_player_twist_deg") and entity.get_player_twist_deg or nil
+local get_enemies = has(entity, "get_enemies") and entity.get_enemies or nil
+local plist_set = has(plist, "set") and plist.set or nil
+local plist_get = has(plist, "get") and plist.get or nil
+
+local function readName(p)
+    if get_name ~= nil then
+        local ok, n = pcall(get_name, p)
+        if ok and type(n) == "string" then return n end
+    end
+    if p ~= nil then
+        local ok, n = pcall(function() return p.Name end)
+        if ok and type(n) == "string" then return n end
+        ok, n = pcall(function() return p.DisplayName end)
+        if ok and type(n) == "string" then return n end
+    end
+    return "?"
+end
+
+local API3 = {
+    getprop = has(entity, "get_prop") and entity.get_prop or nil,
+    getpp = has(rage, "get_player_pitch") and rage.get_player_pitch or nil,
+    setpp = has(rage, "override_player_pitch") and rage.override_player_pitch
+        or (has(rage, "set_player_pitch") and rage.set_player_pitch or nil),
+    resetpp = has(rage, "reset_player_pitch") and rage.reset_player_pitch or nil,
+    resetpl = has(rage, "reset_player") and rage.reset_player
+        or (has(rage, "reset_resolver") and rage.reset_resolver or nil),
+}
+
+local Roster = { n = 0 }
+local Rage = { lethalThr = 0, preHc = false, preDmg = false, preSafe = nil,
+    hcSaved = nil, dmgSaved = nil, dmgSet = nil, safeSaved = false,
+    pMinP = nil, pMinKey = nil, pMinSaved = nil, pMinSet = nil }
+
+local Force = { p = nil, key = nil, ex = nil, exLead = 0, at = nil,
+    duck = nil, duckTimes = nil, fdUntil = nil,
+    baimP = nil, baimSaved = nil, baimOn = false,
+    safeP = nil, safeSaved = nil, hp = nil,
+    missN = 0, flip = false, gen = 0,
+    kind = nil, altN = nil, holdKind = nil, holdAltN = nil }
+local Config = { EV = {} }
+local Chat = {}
+local Contention = { claim = function() end, takeovers = 0 }
+
+local DB_RESOLVER = "phobia.resolver.v1"
+
+local function dbRead(key)
+    if type(database) == "table" and type(database.read) == "function" then
+        local ok, v = pcall(database.read, key)
+        if ok then return v end
+    end
+end
+
+local function dbWrite(key, value)
+    if type(database) == "table" and type(database.write) == "function" then
+        pcall(database.write, key, value)
+    end
+end
+
+local cfg = {
+    res = true,
+    res_mode = "Universal",
+    res_fresh = true,
+    res_failed = true,
+    res_auto = true,
+    res_jit = true,
+    res_anim = true,
+    res_safe = false,
+    body_lock = true,
+    extrapolate = true,
+    pre_shoot = true,
+    pre_dmg = 100,
+    pre_dmg_body = 34,
+    fd_baim = true,
+    res_pitchdesync = false,
+    brute_cycle = true,
+    cycle_after = 1,
+    dt_track = false,
+    dt_window = 150,
+    ping_comp = true,
+    peek_guard = true,
+    dt_shield = true,
+    lethal = false,
+    baimhp = false,
+    baimhp_val = 0,
+    adapthc = false,
+    thud = false,
+    kfx = false,
+    log_res = false,
+    div_ext = true,
+    div_spin = true,
+    div_latch = true,
+    ctag = true,
+    ctag_text = "[ 莲儿 ]",
+    res_log_miss = true,
+}
+
+local Clantag = { sig = nil, on = false, at = 0, fails = 0, applied = 0 }
+
+local function clantagLib()
+    local ok, lib = pcall(function() return clantag end)
+    if ok and type(lib) == "table" and type(lib.set) == "function" then return lib end
+    if type(client) == "table" and type(client.set_clantag) == "function" then
+        return {
+            set = function(t, a, sp) return client.set_clantag(t, a, sp) end,
+            reset = function()
+                if type(client.reset_clantag) == "function" then client.reset_clantag() end
+            end,
+        }
+    end
+    return nil
+end
+
+function Clantag.poll(now)
+    local C = Clantag
+    if now < C.at then return end
+    C.at = now + 0.3
+    local lib = clantagLib()
+    if lib == nil then return end
+    local text = cfg.ctag_text
+    if type(text) ~= "string" or text == "" then text = "[ 莲儿 ]" end
+    C.sig = text
+    C.on = true
+    local ok = pcall(lib.set, text, "static", 0.35)
+    if ok then
+        C.applied = C.applied + 1
+    else
+        C.fails = C.fails + 1
+        C.sig = nil
+        C.at = now + 2
+    end
+end
+
+local Actions = {}
+
+if type(plist) ~= "table" or type(plist.set) ~= "function" then
+    warn("莲儿: this build has no plist.set - the resolver cannot write yaw overrides")
+end
+local NH = 48
+local Resolver = {
+    states = {}, bySlot = {}, byName = {},
+    live = {}, liveN = 0, lastTick = 0,
+    vis = false, wepOn = false,
+    target = nil, stride = 1, cost = 0, active = false,
+    hits = 0, misses = 0,
+    reasonN = { resolver = 0, spread = 0, death = 0, occlusion = 0, unknown = 0 },
+    animOK = get_anim ~= nil, animFails = 0,
+    canRInfo = has(rage, "get_resolver_info"), rInfoUsed = 0,
+    angleMode = 0, angleSame = 0,
+    legitOK = true, legitHit = 0, legitMiss = 0,
+    dirty = false, saveAt = 0,
+}
+
+local function publishProbe()
+    if type(getgenv) ~= "function" then return end
+    local ok, genv = pcall(getgenv)
+    if not ok or type(genv) ~= "table" then return end
+    local probe = genv.__lianer_benchmark
+    if type(probe) ~= "table" then return end
+    probe.hits = Resolver.hits
+    probe.misses = Resolver.misses
+    probe.fallbacks = Resolver.fallbacks or 0
+    probe.directFlips = Resolver.directFlips or 0
+    probe.reasonN = Resolver.reasonN
+    probe.oneWay = Resolver.latencyValue()
+    probe.lead = Resolver.probeLead or 0
+
+    probe.set = function(k, v) cfg[k] = v end
+end
+
+function Resolver.latencyValue()
+    local R = Resolver
+
+    local rtt = R.pingAvg or R.latency or 0.05
+    local dev = R.pingDev or 0
+    local oneWay = rtt * 0.5 + clamp(dev, 0, 0.08) * 0.5 + 0.016
+    return clamp(oneWay, 0.016, 0.18)
+end
+
+local EX_SAMPLES, EX_WINDOW = 24, 0.26
+local EX_MIN_SPAN, EX_MAX_SPAN = 0.025, 0.35
+local EX_MIN_RATE, EX_MAX_RATE = 35, 540
+local EX_MAX_LEAD, EX_STEP = 45, 55
+
+function Resolver.extrapAngle(s, ang, now)
+    local ex = s.ex
+    if ex == nil then
+        ex = { yaw = {}, at = {}, d = {}, dt = {}, n = 0 }
+        s.ex = ex
+    end
+    local N = EX_SAMPLES
+    local n = ex.n or 0
+    local newest = (n - 1) % N + 1
+    if n > 0 then
+        local lastAt = ex.at[newest]
+        if lastAt ~= nil and now <= lastAt then
+            local last = s.exLead or 0
+            Resolver.probeLead = last
+            return last
+        end
+        if lastAt ~= nil and now - lastAt > 0.25 then n = 0 end
+    end
+    n = n + 1
+    local i = (n - 1) % N + 1
+    ex.n = n
+    ex.yaw[i] = ang
+    ex.at[i] = now
+    local lead = 0
+    if n >= 4 then
+        local cnt, oldest = 1, i
+        while cnt < N and cnt < n do
+            local prevIdx = (i - cnt - 1) % N + 1
+            local t = ex.at[prevIdx]
+            if t == nil or now - t > EX_WINDOW then break end
+            oldest = prevIdx
+            cnt = cnt + 1
+        end
+        local span = now - (ex.at[oldest] or now)
+        local prev, prevAt, deltas, dts, dn, jump = nil, nil, ex.d, ex.dt, 0, false
+        for k = 0, cnt - 1 do
+            local idx = (oldest - 1 + k) % N + 1
+            local a, at = ex.yaw[idx], ex.at[idx]
+            if a ~= nil then
+                if prev ~= nil then
+                    local d = wrap180(a - prev)
+                    if d > EX_STEP or d < -EX_STEP then
+                        jump = true
+                    else
+                        dn = dn + 1
+                        deltas[dn] = d
+                        dts[dn] = at - prevAt
+                    end
+                end
+                prev, prevAt = a, at
+            end
+        end
+        for k = dn + 1, EX_SAMPLES do deltas[k] = nil; dts[k] = nil end
+        if cnt >= 5 and not jump and dn >= 4
+            and span >= EX_MIN_SPAN and span <= EX_MAX_SPAN then
+            local med = median(deltas)
+
+            local step = median(dts)
+            if med ~= nil and step ~= nil and step > 0 then
+                local sum, used = 0, 0
+                local trim = math_abs(med) * 0.5
+                for k = 1, dn do
+                    local d = deltas[k]
+                    if math_abs(d - med) <= trim then
+                        sum = sum + d
+                        used = used + 1
+                    end
+                end
+                local mean = used > 0 and sum / used or med
+                local rate = mean / step
+                local up = rate >= 0
+                local same, rev, lastSign = 0, 0, 0
+                for k = 1, dn do
+                    local d = deltas[k]
+                    if math_abs(d) < 0.4 then
+                        same = same + 1
+                    else
+                        local sg = d > 0 and 1 or -1
+                        if (sg > 0) == up then same = same + 1 end
+                        if lastSign ~= 0 and sg ~= lastSign then rev = rev + 1 end
+                        lastSign = sg
+                    end
+                end
+
+                if rev <= 1 and same * 4 >= dn * 3 then
+                    rate = clamp(rate, -EX_MAX_RATE, EX_MAX_RATE)
+                    if rate >= EX_MIN_RATE or rate <= -EX_MIN_RATE then
+                        lead = clamp(rate * Resolver.latencyValue(), -EX_MAX_LEAD, EX_MAX_LEAD)
+                    end
+                end
+            end
+
+            local recent = (deltas[dn] + deltas[dn - 1]) / 2
+            if math_abs(recent / step) < 10 then lead = 0 end
+        end
+        if jump then
+            ex.n = 1
+            ex.yaw[1] = ang
+            ex.at[1] = now
+        end
+    end
+    s.exLead = lead
+    Resolver.probeLead = lead
+    return lead
+end
+
+local Shots = { pool = {}, byId = {}, cursor = 0, size = 32, ids = false }
+local Stats = { shots = 0, hits = 0, miss = 0, head = 0, kills = 0, rmiss = 0, dealt = 0, taken = 0, dirty = true }
+Chat.stats = Stats
+local Arms = {
+    on = get_hitbox ~= nil, ok = false, sign = 1, shift = 0, fails = 0,
+    truth = { { 0, 0, 0 }, { 0, 0, 0 }, sign = 1, shift = 0, n = 0, r = 0 },
+    feet = { { 0, 0, 0 }, { 0, 0, 0 }, sign = 1, shift = 0, n = 0, r = 0 },
+}
+Config.EV = {}
+local isHead, isBody, readEvent, targetName, get
+do
+local H_LABEL = { "MEM", "MEM", "LBY", "ANIM", "TWIST", "JIT", "JIT", "EYE", "LBY", "LBY", "TWIST", "TORSO", "DELTA", "DELTA", "BRUTE", "BRUTE", "BRUTE", "BRUTE", "MIRROR", "ARMS", "PRED", "STEP", "MODE", "SPIN", "LATE",
+    "STATIC", "STATIC", "STATIC", "STATIC",
+    "NET", "NET", "NET", "NET", "NET", "NET", "NET", "NET", "NET", "NET",
+    "MIRROR", "MIRROR", "MIRROR", "MIRROR",
+    "DIVINE", "DIVINE", "DEFEN", "DEFEN", "SPIN" }
+local H_PRIOR = { 4.0, 3.9, 3.2, 3.0, 2.6, 3.0, 2.9, 1.2, 1.8, 1.8, 1.6, 1.5, 1.4, 1.4, 1.0, 1.0, 0.8, 0.8, 3.6, 3.1, 2.1, 2.0, 2.3, 2.0, 1.9,
+    3.3, 3.1, 2.9, 2.4,
+    1.1, 1.1, 1.1, 1.1, 1.1, 1.1, 1.1, 1.1, 1.2, 1.2,
+    3.0, 1.6, 1.6, 2.4, 2.8,
+    4.0, 2.2, 3.4, 2.8 }
+local NF = 12
+local UNI_LADDER = { 26, 30, 21, 22, 27, 40, 13, 14, 28, 29, 8, 15, 16 }
+local H_FAM = { 1, 1, 2, 3, 4, 5, 5, 5, 2, 2, 4, 6, 6, 6, 7, 7, 7, 7, 8, 8, 9, 9, 9, 9, 9,
+    10, 10, 10, 10,
+    11, 11, 11, 11, 11, 11, 11, 11, 11, 11,
+    12, 12, 12, 12, 2,
+    9, 9, 9, 9 }
+
+local function failedHit(s, ctx, cand, now)
+    local list = s.failed
+    for i = 1, #list do
+        local f = list[i]
+        if f.e > now then
+            local d = (f.a - cand + 180) % 360 - 180
+            if d < 4 and d > -4 then return true end
+        end
+    end
+    return false
+end
+local G_WEIGHT = 1.2
+local G_HIT, G_MISS, G_BONUS = {}, {}, {}
+for h = 1, NH do
+    G_HIT[h] = 0
+    G_MISS[h] = 0
+    G_BONUS[h] = 0
+end
+
+local K_FORCE, K_YAW, K_OFF = "Force body yaw", "Force body yaw value", "Override yaw offset"
+local K_PF, K_PV = "Force pitch", "Force pitch value"
+local K_BAIM, K_SAFE = "Override prefer body aim", "Override safe point"
+local K_MINDMG, K_MINDMG2 = "Override min damage", "Min dmg"
+
+local function recalcBonus(h)
+    local hit, miss = G_HIT[h], G_MISS[h]
+    local n = hit + miss
+    local total = 0
+    for i = 1, NH do total = total + G_HIT[i] + G_MISS[i] end
+    local trust = total / 120
+    if trust > 1 then trust = 1 end
+    local conf = n >= 8 and 1 or n / 8
+    local rate = (hit + 1) / (n + 2)
+    local b = (G_WEIGHT + 3.8 * trust) * (rate - 0.5) * conf
+    if n >= 10 then
+        if rate >= 0.7 then
+            b = b + 0.2 + 1.6 * trust
+        elseif rate <= 0.35 then
+            b = b - (0.2 + 1.6 * trust)
+        end
+    end
+    local cap = 0.9 + 2.6 * trust
+    if b > cap then b = cap elseif b < -cap then b = -cap end
+    G_BONUS[h] = b
+end
+
+local function bump(s, ctx, h, delta, blockUntil)
+    local score, block = s.score, s.block
+    for c = 1, 4 do
+        local i = (c - 1) * NH + h
+        local v = score[i] + (c == ctx and delta or delta * 0.5)
+        if v > 6 then v = 6 elseif v < -12 then v = -12 end
+        score[i] = v
+        if blockUntil ~= nil then block[i] = blockUntil end
+    end
+end
+
+Resolver.aiCap = 32
+
+function Resolver.aiWrap(a)
+    a = (a + 180) % 360 - 180
+    if a > 180 then a = a - 360 elseif a < -180 then a = a + 360 end
+    return a
+end
+
+function Resolver.aiNew()
+    return { seq = {}, ctxs = {}, n = 0, head = 0, bins = {} }
+end
+
+function Resolver.aiGet(s)
+    local a = s.ai
+    if a ~= nil then return a end
+    local mem = Resolver.aiMem
+    if mem == nil then
+        mem = {}
+        Resolver.aiMem = mem
+        Resolver.aiMemN = 0
+    end
+    local key = s.key
+    a = mem[key]
+    if a == nil then
+        a = Resolver.aiNew()
+        if Resolver.aiMemN >= 64 then
+            Resolver.aiMem = {}
+            Resolver.aiMemN = 0
+            mem = Resolver.aiMem
+        end
+        mem[key] = a
+        Resolver.aiMemN = Resolver.aiMemN + 1
+    end
+    s.ai = a
+    return a
+end
+
+function Resolver.aiChange(s)
+    local ai = Resolver.aiGet(s)
+    ai.n, ai.head = 0, 0
+    ai.seq, ai.ctxs = {}, {}
+end
+
+function Resolver.onAAChange(s, now)
+    local R = Resolver
+    if s == nil then return end
+    s.hitSide, s.defLatch, s.defTicks = nil, nil, 0
+    s.spinN, s.spinSign, s.spinBan = 0, nil, 0
+    s.prevEyeYaw, s.prevEyeAt, s.eyeRate = nil, nil, nil
+    s.divPick, s.divMode, s.divSide, s.divMag = nil, nil, 0, 0
+    s.ex, s.exLead = nil, nil
+    s.directFlip, s.forceMiss, s.forceHold = false, 0, nil
+    local score, block = s.score, s.block
+    for i = 1, 4 * NH do
+        score[i] = score[i] * 0.25
+        block[i] = 0
+    end
+    local fam, famB = s.fam, s.famB
+    for i = 1, 4 * NF do
+        fam[i] = (fam[i] or 0) * 0.25
+        famB[i] = 0
+    end
+    for c = 1, 4 do
+        s.memL[c] = false
+        s.memE[c] = false
+        s.memT[c] = 0
+        s.mirO[c] = 0
+        s.mirT[c] = 0
+    end
+    s.failed = {}
+    s.smallN = 0
+    s.smallHist = nil
+    s.pin = 0
+    s.pinUntil = 0
+    s.peekUntil = 0
+    s.dtLatchYaw = nil
+    s.dtLatchUntil = 0
+    s.baimUntil = 0
+    s.suspectUntil = 0
+    s.streak = 0
+    s.ab = 0
+    s.abNext = 4
+    s.rescore = true
+    Resolver.aiChange(s)
+    R.aaChanges = (R.aaChanges or 0) + 1
+end
+
+function Resolver.aaSig(s, dd, jitter, yaw, prev)
+    local sb = math_floor(math_abs(dd) / 14)
+    if sb > 6 then sb = 6 end
+    local sg = dd >= 0 and 1 or 0
+    local sj = jitter and 1 or 0
+    local sk = s.jitConf and 1 or 0
+    if prev ~= nil then
+        local step = math_abs(wrap180(yaw - prev))
+        if step >= 20 then sk = sk + 2 elseif step >= 8 then sk = sk + 1 end
+    end
+    return sb * 12 + sg * 6 + sj * 3 + sk
+end
+
+function Resolver.predLocal(ai, ctx)
+    if ai == nil or ai.head < 3 then return nil end
+    local at, wrap, abs = Resolver.aiAt, Resolver.aiWrap, Resolver.aiAbs
+    local maxP = 8
+    if maxP > ai.head - 1 then maxP = ai.head - 1 end
+    local bestP, bestErr = 0, 1e9
+    for p = 1, maxP do
+        local err, cnt = 0, 0
+        for k = 1, 4 do
+            if k + p <= ai.head then
+                err = err + abs(wrap(at(ai, k) - at(ai, k + p)))
+                cnt = cnt + 1
+            end
+        end
+        if cnt >= 2 then
+            local e = err / cnt
+            if e < bestErr - 0.5 then bestErr, bestP = e, p end
+        end
+    end
+    if bestP > 0 and bestErr <= 12 then return wrap(at(ai, bestP)) end
+    local o1 = at(ai, 1)
+    local d1 = wrap(o1 - at(ai, 2))
+    local d2 = wrap(at(ai, 2) - at(ai, 3))
+    if d1 * d2 > 0 then
+        local a1 = abs(d1)
+        if a1 >= 2 and a1 <= 60 then return wrap(o1 + d1 * 0.85) end
+    end
+    local bins = ai.bins
+    for i = 0, 11 do bins[i] = 0 end
+    local use = ai.head
+    if use > 16 then use = 16 end
+    for k = 1, use do
+        local v, c = at(ai, k)
+        if type(v) == "number" then
+            local b = clamp(math_floor((v + 90) / 15), 0, 11)
+            bins[b] = bins[b] + (c == ctx and 1.6 or 1)
+        end
+    end
+    local bestB, bestW = nil, 0
+    for i = 0, 11 do
+        if bins[i] > bestW then bestW, bestB = bins[i], i end
+    end
+    if bestB == nil or bestW < 1.9 then return nil end
+    return bestB * 15 + 7.5 - 90
+end
+
+function Resolver.aiAt(ai, k)
+    local cap = Resolver.aiCap
+    local i = (ai.n - k) % cap + 1
+    return ai.seq[i], ai.ctxs[i]
+end
+
+function Resolver.aiAbs(v)
+    if v < 0 then return -v end
+    return v
+end
+
+function Resolver.aiObserve(ai, off, ctx)
+    local cap = Resolver.aiCap
+    local i = ai.n % cap + 1
+    ai.seq[i] = off
+    ai.ctxs[i] = ctx
+    ai.n = i
+    ai.head = ai.head + 1
+end
+
+local Keys = { cache = {}, n = 0 }
+local function readUserId(p) return p.UserId end
+local function readName(p)
+    if get_name ~= nil then
+        local ok, n = pcall(get_name, p)
+        if ok and type(n) == "string" then return n end
+    end
+    return p.Name
+end
+
+local function keyOf(p)
+    if p == nil then return nil end
+    local tp = type(p)
+    if tp == "number" or tp == "string" then return p end
+    local k = Keys.cache[p]
+    if k ~= nil then return k end
+    local ok, id = pcall(readUserId, p)
+    if ok and type(id) == "number" and id > 0 then k = id else k = p end
+    if Keys.n > 256 then
+        Keys.cache = {}
+        Keys.n = 0
+    end
+    Keys.cache[p] = k
+    Keys.n = Keys.n + 1
+    return k
+end
+
+local function newState(key, player, now)
+    local s = {
+        key = key, player = player, name = nil, slot = nil,
+        alive = false, life = 0, seen = 0, seenAt = 0, seenFull = -99, fullFlip = false, infoAt = -1000,
+        yaw = 0, lby = 0, ref = 0, pitch = 0, hp = 100, ctx = 1,
+        lastSample = 0, prevYaw = nil, lastSign = 0, f1 = -1000, f2 = -1000, f3 = -1000,
+        hn = 0, hi = 0, sumC = 0, sumS = 0,
+        hc = {}, hs = {}, hb = {}, hv = {}, pbc = { 0, 0, 0 }, pbs = { 0, 0, 0 },
+        duck = false, duckT = 0, duckN = 0, fdUntil = 0,
+        suspectUntil = 0, legitMiss = 0,
+        score = {}, block = {}, ca = {},
+        memL = { false, false, false, false }, memE = { false, false, false, false },
+        memT = { 0, 0, 0, 0 }, rev = { 0, 0, 0, 0 },
+        mirO = { 0, 0, 0, 0 }, mirT = { 0, 0, 0, 0 },
+        streak = 0, ab = 0, abNext = 4, pin = 0, pinUntil = 0,
+        decayT = now,
+        hyp = 0, ang = 0, rescore = false, jitter = false, legit = true, fd = false, flick = false, lethal = false,
+        misses = 0, lastMiss = 0, baimUntil = 0, baim = false, safe = false,
+        pendingPin = false,
+        saved = nil, refreshAt = 0,
+        aForce = false, aYaw = nil, aPF = false, aPV = nil, aBaim = nil, aSafe = nil,
+        pos = nil, wep = nil, foot = 3, sizeAt = 0, speed = 0, inAir = false,
+        spread = 0, hcBonus = 0, crouch = false, arms = nil,
+        dtLock = nil, ctxMiss = { 0, 0, 0, 0 }, bruteStage = { 0, 0, 0, 0 },
+        peekUntil = 0, dtLatchYaw = nil, dtLatchUntil = 0,
+        failed = {}, fam = {}, famT = now,
+        jitSince = 0, jitSeen = 0, jitConf = false, pHist = {}, pMed = 0,
+        famB = {}, famK = {}, sig = nil, sigAt = 0, sigLock = nil,
+    }
+    for i = 1, 4 * NF do
+        s.famB[i] = 0
+        s.famK[i] = 0
+    end
+    for i = 1, 4 * NH do
+        s.score[i] = 0
+        s.block[i] = 0
+    end
+    for i = 1, NH do s.ca[i] = false end
+    for i = 1, 16 do
+        s.hc[i] = 0
+        s.hs[i] = 0
+        s.hb[i] = 2
+        s.hv[i] = 0
+    end
+    return s
+end
+
+local function resetHistory(s)
+    s.hn = 0
+    s.hi = 0
+    s.sumC = 0
+    s.sumS = 0
+    local c, sum = s.pbc, s.pbs
+    c[1] = 0; c[2] = 0; c[3] = 0
+    sum[1] = 0; sum[2] = 0; sum[3] = 0
+    s.prevYaw = nil
+    s.lastSign = 0
+    s.f1 = -1000; s.f2 = -1000; s.f3 = -1000
+end
+
+local function duckSpam(state, duck, now)
+    if duck ~= state.duck then
+        state.duck = duck
+        local t = state.duckTimes
+        if t == nil then t = {}; state.duckTimes = t end
+        t[#t + 1] = now
+        if #t > 3 then table_remove(t, 1) end
+        if #t >= 3 and now - t[1] <= 1.5 then
+            state.fdUntil = now + 1.5
+            state.duckTimes = {}
+        end
+    end
+    return now < (state.fdUntil or 0)
+end
+
+local function newLife(s)
+    resetHistory(s)
+    s.hitSide, s.defLatch, s.defTicks = nil, nil, 0
+    s.spinN, s.spinSign, s.spinBan = 0, nil, 0
+    s.prevEyeYaw, s.prevEyeAt, s.eyeRate = nil, nil, nil
+    s.divPick, s.divMode, s.divSide, s.divMag = nil, nil, 0, 0
+    s.ex, s.exLead = nil, nil
+    s.directFlip, s.forceMiss, s.forceHold = false, 0, nil
+    s.uniStep = 1
+    s.uniLock = nil
+    s.smallN = 0
+    s.smallHist = nil
+    s.misses = 0
+    s.fh, s.fhN = nil, 0
+    s.pendingPin = false
+    s.baimUntil = 0
+    s.fdUntil = 0
+    s.duckN = 0
+    s.duckTimes = nil
+    s.hyp = 0
+    s.dtLock = nil
+    s.peekUntil = 0
+    s.dtLatchYaw = nil
+    s.dtLatchUntil = 0
+    local cm, bs = s.ctxMiss, s.bruteStage
+    for c = 1, 4 do
+        cm[c] = 0
+        bs[c] = 0
+    end
+end
+
+local function snapshot(s, p)
+    local baim, safe = "-", "-"
+    if plist_get ~= nil then
+        local ok, v = pcall(plist_get, p, K_BAIM)
+        if ok and v ~= nil and v ~= false then baim = v end
+        ok, v = pcall(plist_get, p, K_SAFE)
+        if ok and v ~= nil and v ~= false then safe = v end
+    end
+    s.saved = { baim, safe }
+    s.aBaim = baim
+    s.aSafe = safe
+end
+
+Contention = Contention or { claim = function() end, takeovers = 0 }
+
+local function applyOverrides(s, p, force, ang, pf, pv, baim, safe, now, isTarget)
+    if plist_set == nil then return end
+    if s.saved == nil then snapshot(s, p) end
+    local refresh = now >= s.refreshAt
+    if refresh then s.refreshAt = now + (s.aForce and 1.6 or 0.45) + math_random() * 0.1 end
+
+    if force then
+        local y = aimValue(ang)
+        if s.aYaw ~= y or refresh then Resolver.verify(p, s, y, now) end
+        local first = refresh or not s.aForce
+        if first then
+            plist_set(p, K_OFF, 0)
+            if Contention.claim ~= nil then Contention.claim(p) end
+        end
+        local write = first
+        if not write then
+            local last = s.aYaw
+            if last == nil then
+                write = true
+            elseif last ~= y then
+                if isTarget then
+                    write = true
+                else
+                    local d = (y - last + 180) % 360 - 180
+                    write = d >= 6 or d <= -6
+                end
+            end
+        end
+        if write then
+            plist_set(p, K_YAW, y)
+            s.aYaw = y
+        end
+
+        if isTarget and cfg.body_lock ~= false then
+            if not write then plist_set(p, K_YAW, y) end
+            s.aYaw = y
+        end
+        if isTarget and s.aYaw == y then
+            Resolver.liveYaw = y
+            Resolver.ownP = p
+            Resolver.ownKey = s.key
+            Resolver.ownYaw = y
+            Resolver.ownLife = s.life
+            Resolver.forceAt = now
+        end
+        if first or (isTarget and cfg.body_lock ~= false) then
+            plist_set(p, K_FORCE, true)
+            s.aForce = true
+        end
+    elseif s.aForce then
+        plist_set(p, K_FORCE, false)
+        s.aForce = false
+        s.aYaw = nil
+        if Resolver.ownP == p then
+            Resolver.ownP, Resolver.ownKey, Resolver.ownYaw, Resolver.ownLife = nil, nil, nil, nil
+        end
+    end
+
+    if pf then
+        local v = math_floor(pv + 0.5)
+        if refresh or s.aPV ~= v then
+            plist_set(p, K_PV, v)
+            s.aPV = v
+        end
+        if refresh or not s.aPF then
+            plist_set(p, K_PF, true)
+            s.aPF = true
+        end
+    elseif s.aPF then
+        plist_set(p, K_PF, false)
+        s.aPF = false
+        s.aPV = nil
+    end
+
+    local saved = s.saved
+    local bv = baim and "Force" or saved[1]
+    if s.aBaim ~= bv or (refresh and baim) then
+        plist_set(p, K_BAIM, bv)
+        s.aBaim = bv
+    end
+    local sv = safe and "Force" or saved[2]
+    if s.aSafe ~= sv or (refresh and safe) then
+        plist_set(p, K_SAFE, sv)
+        s.aSafe = sv
+    end
+end
+
+local function release(s)
+    s.ex, s.exLead = nil, nil
+
+    local R = Resolver
+    if R ~= nil and (R.ownP == s.player or (R.ownKey ~= nil and R.ownKey == s.key)) then
+        R.ownP, R.ownKey, R.ownYaw, R.ownLife = nil, nil, nil, nil
+    end
+    s.fdUntil = 0
+    s.duckTimes = nil
+    s.duck = nil
+    s.fd = false
+    local saved = s.saved
+    if saved == nil then return end
+    local p = s.player
+    if s.aPF and API3.resetpl ~= nil and p ~= nil then pcall(API3.resetpl, p) end
+    if s.aForce then pcall(plist_set, p, K_FORCE, false) end
+    if s.aPF then pcall(plist_set, p, K_PF, false) end
+    if s.aBaim ~= saved[1] then pcall(plist_set, p, K_BAIM, saved[1]) end
+    if s.aSafe ~= saved[2] then pcall(plist_set, p, K_SAFE, saved[2]) end
+    s.saved = nil
+    s.aForce = false
+    s.aYaw = nil
+    s.aPF = false
+    s.aPV = nil
+    s.aBaim = nil
+    s.aSafe = nil
+    s.hyp = 0
+    s.baim = false
+    s.safe = false
+end
+
+local function refreshIdentity(s, p, name, tickN)
+    local R = Resolver
+    s.infoAt = tickN
+    if type(name) ~= "string" then
+        local ok, n = pcall(readName, p)
+        if ok and type(n) == "string" then name = n end
+    end
+    if type(name) == "string" and name ~= s.name then
+        if s.name ~= nil and R.byName[s.name] == s then R.byName[s.name] = nil end
+        s.name = name
+        R.byName[name] = s
+    end
+    if get_slot ~= nil then
+        local ok, slot = pcall(get_slot, p)
+        if ok and type(slot) == "number" and slot ~= s.slot then
+            if s.slot ~= nil and R.bySlot[s.slot] == s then R.bySlot[s.slot] = nil end
+            s.slot = slot
+            R.bySlot[slot] = s
+        end
+    end
+end
+
+local function decayScores(s, now)
+    local elapsed = now - s.decayT
+    s.decayT = now
+    local f = 0.5 ^ (elapsed / 14)
+    local score = s.score
+    for i = 1, 4 * NH do
+        local v = score[i]
+        if v ~= 0 then score[i] = v * f end
+    end
+    local memT, memL, memE = s.memT, s.memL, s.memE
+    for c = 1, 4 do
+        if memT[c] > 0 and now - memT[c] > 40 then
+            memT[c] = 0
+            memL[c] = false
+            memE[c] = false
+        end
+    end
+end
+
+local function getInfo(p, s, now, isTarget)
+    if s == nil then return get_info(p) end
+    if isTarget then
+        local info = get_info(p)
+        if info ~= nil then
+            s.snap, s.snapAt, s.snapDuck = info, now, info.is_crouching == true or nil
+            return info
+        end
+
+        if s.snap ~= nil and now - (s.snapAt or 0) < 0.15 then return s.snap end
+        return nil
+    end
+    local snap = s.snap
+    if snap ~= nil and now - (s.snapAt or 0) < 0.05 then
+        if s.duckNow ~= nil and s.snapDuck ~= nil and s.duckNow ~= s.snapDuck then
+            snap = nil
+        else
+            return snap
+        end
+    end
+    local info = get_info(p)
+    s.snap = info
+    s.snapAt = now
+    s.snapDuck = info ~= nil and info.is_crouching == true or nil
+    return info
+end
+
+local function targetBehindWall(p)
+    if p == nil then return nil end
+    if has(entity, "is_visible") then
+        local ok, visible = pcall(entity.is_visible, p)
+        if ok and type(visible) == "boolean" then return visible == false end
+    end
+    if has(entity, "is_occluded") then
+        local ok, occluded = pcall(entity.is_occluded, p, localPlayer)
+        if ok and type(occluded) == "boolean" then return occluded == true end
+    end
+    return nil
+end
+
+local function headDelta(p, pos)
+    local head = get_hitbox(p, "head")
+    return head.Y - pos.Y
+end
+
+local function armsAxis(p)
+    local l = get_hitbox(p, "left_arm")
+    local r = get_hitbox(p, "right_arm")
+    if l == nil or r == nil then return nil end
+    local dx, dz = r.X - l.X, r.Z - l.Z
+    if dx * dx + dz * dz < 0.04 then return nil end
+    return math.deg(math_atan2(dz, dx))
+end
+
+local function armsFit(acc, axis, yaw)
+    local best, bestR = 1, -1
+    for k = 1, 2 do
+        local sg = k == 1 and 1 or -1
+        local a = math.rad(yaw - sg * axis)
+        local t = acc[k]
+        t[1] = t[1] * 0.995 + math_cos(a)
+        t[2] = t[2] * 0.995 + math_sin(a)
+        t[3] = t[3] * 0.995 + 1
+        local r = math.sqrt(t[1] * t[1] + t[2] * t[2]) / t[3]
+        if r > bestR then
+            best = k
+            bestR = r
+        end
+    end
+    local t = acc[best]
+    acc.sign = best == 1 and 1 or -1
+    acc.shift = math.deg(math_atan2(t[2], t[1]))
+    acc.n = t[3]
+    acc.r = bestR
+    local A = Arms
+    local use = nil
+    if A.truth.n >= 10 and A.truth.r >= 0.6 then
+        use = A.truth
+    elseif A.feet.n >= 25 and A.feet.r >= 0.6 then
+        use = A.feet
+    end
+    if use ~= nil then
+        A.ok = true
+        A.sign = use.sign
+        A.shift = use.shift
+    else
+        A.ok = false
+    end
+end
+
+local function updateEnemy(s, p, now, tickN, isTarget, full, doResolve, mode, lethalThr, baimHp)
+    local info = getInfo(p, s, now, isTarget)
+    if info == nil or info.is_alive == false then
+        s.alive = false
+        release(s)
+        return
+    end
+    local hp = info.health
+    if type(hp) ~= "number" then hp = 100 end
+    if hp <= 0 then
+        s.alive = false
+        release(s)
+        return
+    end
+    local speed, inAir, duck = info.speed, info.is_in_air, info.is_crouching == true
+    s.duckNow = duck
+    s.speed = speed
+    s.inAir = inAir == true
+    local dd, tw = info.desync_delta, info.twist_deg
+    local yaw, pitch, lby, iname = info.yaw, info.pitch, info.lby, info.name
+    local R = Resolver
+    Roster.n = Roster.n or 0
+    if R.vis then
+        s.pos = info.position
+        if R.wepOn then s.wep = info.weapon_name end
+    end
+
+    if not s.alive then
+        s.alive = true
+        s.life = s.life + 1
+        newLife(s)
+    end
+    s.hp = hp
+    s.crouch = duck
+    local idStride = 128 + (s.slot or 0) % 5 * 8
+    if tickN - s.infoAt >= idStride then refreshIdentity(s, p, iname, tickN) end
+
+    if R.vis and tickN >= s.sizeAt and get_hitbox ~= nil and s.pos ~= nil then
+        s.sizeAt = tickN + 28 + s.life % 8
+        local ok, dy = pcall(headDelta, p, s.pos)
+        if ok and type(dy) == "number" then
+            if dy > 3.2 and dy < 9 then
+                s.foot = 0
+            elseif dy > 0.3 then
+                s.foot = 3
+            end
+        end
+    end
+
+    local body = false
+    s.lethal = lethalThr ~= nil and lethalThr > 0 and hp <= lethalThr
+
+    if doResolve and not isTarget and not full and s.hyp ~= 0 and s.ca[s.hyp]
+        and tickN - (s.fullAt or -9999) < 6 then
+        applyOverrides(s, p, not s.legit, s.ang or 0, false, 0, s.baim or false, s.safe or false, now, false)
+        return
+    end
+    if full or isTarget then s.fullAt = tickN end
+
+    if not doResolve then
+        s.hyp = 0
+        s.legit = true
+        s.jitter = false
+        s.flick = false
+        s.fd = false
+        s.baim = body
+        s.safe = false
+        if body or s.saved ~= nil then applyOverrides(s, p, false, 0, false, 0, body, false, now, isTarget) end
+        return
+    end
+
+    if R.angleMode ~= 1 then
+        local a, b, v = info.pitch, info.yaw, info.lby
+        if type(a) ~= "number" and get_angles ~= nil then a, b = get_angles(p) end
+        if type(v) ~= "number" and get_lby ~= nil then v = get_lby(p) end
+        if R.angleMode == 0 then
+            if get_angles == nil or get_lby == nil then
+                R.angleMode = 2
+            elseif type(a) == "number" and type(b) == "number" and type(v) == "number" and (b > 5 or b < -5) then
+                if type(yaw) == "number" and type(pitch) == "number" and type(lby) == "number"
+                    and math_abs(a - pitch) < 0.01 and math_abs(b - yaw) < 0.01 and math_abs(v - lby) < 0.01 then
+                    R.angleSame = R.angleSame + 1
+                    if R.angleSame >= 96 then R.angleMode = 1 end
+                else
+                    R.angleMode = 2
+                end
+            end
+        end
+        if a ~= nil and b ~= nil then
+            pitch = a
+            yaw = b
+        end
+        if v ~= nil then lby = v end
+    end
+
+    local forceReady = cfg.body_lock ~= false and isTarget and doResolve
+    if forceReady then
+        if type(yaw) ~= "number" or yaw - yaw ~= 0 then yaw = lby end
+        if type(lby) ~= "number" or lby - lby ~= 0 then lby = yaw end
+        if type(pitch) ~= "number" or pitch - pitch ~= 0 then pitch = 0 end
+    end
+    if type(yaw) ~= "number" or type(pitch) ~= "number" or type(lby) ~= "number"
+        or yaw - yaw ~= 0 or pitch - pitch ~= 0 or lby - lby ~= 0 then
+        s.hyp = 0
+        s.legit = true
+        s.baim = body
+        s.safe = false
+        applyOverrides(s, p, false, 0, false, 0, body, false, now, isTarget)
+        return
+    end
+    yaw = (yaw + 180) % 360 - 180
+    lby = (lby + 180) % 360 - 180
+    if pitch > 89 then pitch = 89 elseif pitch < -89 then pitch = -89 end
+    if type(speed) ~= "number" then speed = 0 end
+    if type(dd) ~= "number" or dd - dd ~= 0 then
+        dd = 0
+    elseif dd > 86 then
+        dd = 86
+    elseif dd < -86 then
+        dd = -86
+    end
+    if tw == nil and isTarget and get_twist ~= nil then tw = get_twist(p) end
+    if type(tw) ~= "number" or tw - tw ~= 0 then tw = nil end
+
+    local ctx = inAir and 4 or (duck and 3 or (speed > 2 and 2 or 1))
+    if now - s.lastSample > 0.5 then resetHistory(s) end
+    s.ctx = ctx
+    s.lastSample = now
+    if now - s.decayT >= 2 then decayScores(s, now) end
+
+    local prev = s.prevYaw
+    if prev ~= nil then
+        local d = (yaw - prev + 180) % 360 - 180
+        if d >= 25 or d <= -25 then
+            local sign = d > 0 and 1 or -1
+            local last = s.lastSign
+            if last ~= 0 and last ~= sign then
+                s.f3 = s.f2
+                s.f2 = s.f1
+                s.f1 = tickN
+            end
+            s.lastSign = sign
+        end
+    end
+    s.prevYaw = yaw
+
+    do
+        if s.prevEyeYaw ~= nil and s.prevEyeAt ~= nil and now > s.prevEyeAt + 0.002 then
+            local ed = wrap180(yaw - s.prevEyeYaw)
+            local rate = ed / (now - s.prevEyeAt)
+            if rate > 2400 then rate = 2400 elseif rate < -2400 then rate = -2400 end
+            s.eyeRate = (s.eyeRate or 0) * 0.65 + rate * 0.35
+            if math_abs(ed) >= 18 then
+                if s.spinSign ~= nil and ((ed > 0) == (s.spinSign > 0)) then
+                    s.spinN = (s.spinN or 0) + 1
+                else
+                    s.spinN = 1
+                end
+                s.spinSign = ed
+            elseif math_abs(ed) < 3 then
+                s.spinN = 0
+            end
+            if math_abs(ed) >= 95 then
+                s.defLatch = s.prevEyeYaw
+                s.defTicks = 6
+            end
+        end
+        if (s.defTicks or 0) > 0 then s.defTicks = s.defTicks - 1 end
+        s.prevEyeYaw = yaw
+        s.prevEyeAt = now
+    end
+
+    local hi = s.hi % 16 + 1
+    s.hi = hi
+    local rad = math.rad(yaw)
+    local c, sn = math_cos(rad), math_sin(rad)
+    local b = pitch < -45 and 1 or (pitch > 45 and 3 or 2)
+    local hc, hs, hb, hv, pbc, pbs = s.hc, s.hs, s.hb, s.hv, s.pbc, s.pbs
+    local hn = s.hn
+    if hn == 16 then
+        s.sumC = s.sumC - hc[hi]
+        s.sumS = s.sumS - hs[hi]
+        local ob = hb[hi]
+        pbc[ob] = pbc[ob] - 1
+        pbs[ob] = pbs[ob] - hv[hi]
+    else
+        hn = hn + 1
+        s.hn = hn
+    end
+    hc[hi] = c
+    hs[hi] = sn
+    hb[hi] = b
+    hv[hi] = pitch
+    local sumC, sumS = s.sumC + c, s.sumS + sn
+    s.sumC = sumC
+    s.sumS = sumS
+    pbc[b] = pbc[b] + 1
+    pbs[b] = pbs[b] + pitch
+    local ph = s.pHist
+    local pn = #ph + 1
+    if pn > 12 then
+        for i = 1, 11 do ph[i] = ph[i + 1] end
+        pn = 12
+    end
+    ph[pn] = pitch
+    if isTarget or (tickN + (s.slot or 0)) % 4 == 0 then
+        local pm = median(ph)
+        if pm ~= nil then s.pMed = pm end
+    end
+
+    local jitter = tickN - s.f3 <= 20
+    if jitter then
+        if s.jitSince == 0 then s.jitSince = now end
+        s.jitSeen = now
+        if now - s.jitSince >= 0.08 then s.jitConf = true end
+    else
+        s.jitSince = 0
+        if now - s.jitSeen > 0.15 then s.jitConf = false end
+    end
+    local ref = yaw
+    if jitter and sumC * sumC + sumS * sumS > 0.01 then
+        ref = math.deg(math_atan2(sumS, sumC))
+    end
+
+    local fd = duckSpam(s, duck, now)
+
+    local sig = Resolver.aaSig(s, dd, jitter, yaw, prev)
+    if s.sig == nil then
+        s.sig, s.sigAt, s.sigLock = sig, tickN, sig
+    elseif sig ~= s.sig then
+        s.sig = sig
+        s.sigAt = tickN
+    elseif s.sigLock ~= sig and tickN - s.sigAt >= 20 then
+        s.sigLock = sig
+        Resolver.onAAChange(s, now)
+    end
+
+    local ca = s.ca
+    local ml, me = s.memL[ctx], s.memE[ctx]
+    ca[1] = ml and (lby + ml) or false
+    ca[2] = me and (ref + me) or false
+    ca[3] = lby
+    if tw ~= nil and (tw >= 5 or tw <= -5) then
+        ca[5] = lby + tw
+        ca[11] = yaw + tw
+    else
+        ca[5] = false
+        ca[11] = false
+    end
+    local hasDelta = dd >= 8 or dd <= -8
+
+    local directRead = hasDelta
+    local ddRead = dd
+    if not hasDelta and (dd >= 1.2 or dd <= -1.2) and isTarget then
+        local h = s.smallHist
+        if h == nil then
+            h = {}
+            s.smallHist = h
+        end
+        local n = (s.smallN or 0) + 1
+        s.smallN = n
+        h[(n - 1) % 8 + 1] = dd
+
+        local need = 8
+        if math_abs(wrap180(yaw - lby)) >= 8 then need = 3 end
+        if n >= need then
+            local vals, vn = {}, 0
+            local mx, mn = -9999, 9999
+            for i = n - need + 1, n do
+                local v = h[(i - 1) % 8 + 1]
+                if v ~= nil then
+                    vn = vn + 1
+                    vals[vn] = v
+                    if v > mx then mx = v elseif v < mn then mn = v end
+                end
+            end
+            table.sort(vals)
+            local med
+            if vn % 2 == 0 then
+                med = (vals[vn / 2] + vals[vn / 2 + 1]) * 0.5
+            else
+                med = vals[(vn + 1) / 2]
+            end
+            if vn >= need and math_abs(med) >= 2.2 and mx - mn <= 4.2 then
+                directRead = true
+                ddRead = dd
+            end
+        end
+    elseif not directRead then
+        s.smallN = 0
+    end
+    if isTarget and directRead then s.ddSign = ddRead >= 0 and 1 or -1 end
+    ca[6] = false
+    ca[7] = false
+    if jitter then
+        local e = (yaw - ref + 180) % 360 - 180
+        if e >= 5 or e <= -5 then
+            local m = hasDelta and math_abs(dd) or 58
+            if e > 0 then
+                ca[6] = yaw - m
+                ca[7] = yaw + m
+            else
+                ca[6] = yaw + m
+                ca[7] = yaw - m
+            end
+        end
+    end
+    ca[8] = ref
+    if directRead then
+        ca[9] = lby + ddRead
+        ca[10] = lby - ddRead
+        ca[13] = hasDelta and ref + dd or false
+        ca[14] = hasDelta and ref - dd or false
+    else
+        ca[9] = false
+        ca[10] = false
+        ca[13] = false
+        ca[14] = false
+    end
+
+    if isTarget and directRead and cfg.extrapolate ~= false then
+        local lead = Resolver.extrapAngle(s, wrap180(ca[10]), now)
+        if lead ~= 0 then
+            ca[10] = wrap180(ca[10] + lead)
+
+            if ca[9] then ca[9] = wrap180(ca[9] + lead) end
+        end
+    elseif isTarget then
+        s.exLead = 0
+        Resolver.probeLead = 0
+    end
+    ca[44] = false
+    if isTarget and directRead and Resolver.canRInfo then
+        local okRI, ri = pcall(rage.get_resolver_info, p)
+        if okRI and type(ri) == "table" and type(ri.side) == "number" and ri.side ~= 0 then
+            ca[44] = lby + (ri.side > 0 and 1 or -1) * math_abs(ddRead)
+            Resolver.rInfoUsed = (Resolver.rInfoUsed or 0) + 1
+        end
+    end
+    if cfg.body_lock ~= false and isTarget then
+        local forcedHyp, ang = nil, nil
+        local hold = s.forceHold
+        if hold ~= nil and ca[hold] ~= nil then
+            forcedHyp = hold
+            ang = ca[hold]
+        else
+            s.forceHold = nil
+            local directHyp = (directRead and s.directFlip and ca[9]) and 9 or 10
+            forcedHyp = directRead and directHyp or 3
+            ang = directRead and ca[directHyp] or nil
+            local m = s.forceMiss or 0
+            if m >= 4 and m <= 6 then
+                local alt = ({ 3, 8, 5 })[m - 3]
+                if ca[alt] then
+                    forcedHyp = alt
+                    ang = ca[alt]
+                    Resolver.fallbacks = (Resolver.fallbacks or 0) + 1
+                elseif alt == 5 and directRead and ca[s.directFlip and 10 or 9] then
+                    forcedHyp = s.directFlip and 10 or 9
+                    ang = ca[forcedHyp]
+                    Resolver.fallbacks = (Resolver.fallbacks or 0) + 1
+                end
+            end
+        end
+        if type(ang) ~= "number" then
+            local h = s.fh
+            if h == nil then h = {}; s.fh = h; s.fhN = 0 end
+            local n = (s.fhN or 0) + 1
+            s.fhN = n
+            h[(n - 1) % 8 + 1] = dd
+            local cnt = n < 8 and n or 8
+            local vals = {}
+            for i = 1, cnt do
+                vals[i] = h[((n - cnt + i - 1) % 8) + 1]
+            end
+            table.sort(vals)
+            local med
+            if cnt % 2 == 0 then
+                med = (vals[cnt / 2] + vals[cnt / 2 + 1]) * 0.5
+            else
+                med = vals[(cnt + 1) / 2]
+            end
+            local spread = vals[cnt] - vals[1]
+            local stable = cnt >= 3 and spread <= 0.75
+            local gated = cnt >= 8 and math_abs(med) >= 2.2 and spread <= 4.2
+            if not (stable or gated) then med = 0 end
+            if math_abs(med) < 1.2 and math_abs(wrap180(yaw - lby)) < 8 then
+                ang = wrap180(yaw)
+            else
+                ang = wrap180(lby - med)
+            end
+            if cfg.extrapolate ~= false then
+                local lead = Resolver.extrapAngle(s, ang, now)
+                if lead ~= 0 then ang = wrap180(ang + lead) end
+            end
+        else
+            s.fh, s.fhN = nil, 0
+        end
+        s.legit = false
+        s.hyp = forcedHyp
+        s.ang = wrap180(ang)
+        s.yaw, s.lby, s.ref = yaw, lby, ref
+        s.wantYaw = s.ang
+        s.shotOff = wrap180(s.ang - ref)
+        s.pitch = pitch
+        s.jitter = jitter
+        s.fd = fd
+        s.flick = false
+        s.duck = duck
+        s.sampleAge = now - (s.sampleAt or now)
+        s.sampleAt = now
+        local pfPrev = s.aPF == true
+        local pvPrev = s.aPV or 0
+
+        local wantBaim = cfg.fd_baim ~= false and fd
+        if wantBaim then s.safe = false end
+        local safePrev = s.safe == true
+        s.baim = wantBaim
+        applyOverrides(s, p, true, s.ang, pfPrev, pvPrev, wantBaim, safePrev, now, true)
+        return
+    end
+    local legit = false
+    if now < (Resolver.legitHold or 0) then
+        Resolver.legitOK = true
+    end
+    if Resolver.legitOK and not jitter and not directRead and now >= s.suspectUntil then
+        local e = (lby - yaw + 180) % 360 - 180
+        if e < 8 and e > -8 and (tw == nil or (tw < 5 and tw > -5)) then legit = true end
+    end
+    if not legit and not jitter and not directRead
+        and math_abs((lby - yaw + 180) % 360 - 180) < 3 then
+        legit = true
+    end
+    if legit and type(tw) == "number" and math_abs(tw) >= 8 then legit = false end
+
+    if legit then
+        s.divPick, s.pin = nil, 0
+        s.hitSide = nil
+    end
+    local divSide, divMag, divPick, divMode = 0, 0, nil, nil
+    if not legit then
+        ca[45], ca[46], ca[47], ca[48] = false, false, false, false
+        local curDs = 0
+        if isNum(ddRead) and math_abs(ddRead) > 1 then
+            curDs = math_abs(ddRead)
+        elseif isNum(tw) and math_abs(tw) >= 0.05 then
+            curDs = math_abs(tw)
+        end
+        divMag = clamp(curDs, 0, 86)
+        if cfg.div_ext ~= false and curDs >= 70 then divMag = 84 end
+        if (s.misses or 0) == 0 then
+            if Resolver.canRInfo and isTarget then
+                local okRI, ri = pcall(rage.get_resolver_info, p)
+                if okRI and type(ri) == "table" and (ri.side == 1 or ri.side == -1) then
+                    divSide = ri.side
+                end
+            end
+            if isNum(tw) and math_abs(tw) >= 6.8 then
+                divSide = tw > 0 and -1 or 1
+                divMag = clamp(math_abs(tw), 0, 86)
+            elseif divSide == 0 and directRead and isNum(ddRead) then
+                divSide = ddRead > 0 and 1 or -1
+            end
+            if divSide == 0 and s.hitSide ~= nil then divSide = s.hitSide end
+        else
+            divSide = s.hitSide or 0
+        end
+        if s.maskNone == true or (s.staticMask == true and curDs < 5) then
+            divSide, divMag = 0, 0
+        end
+        if divSide ~= 0 then s.hitSide = divSide end
+        ca[45] = wrap180(yaw + divSide * divMag)
+        ca[46] = divSide ~= 0 and wrap180(yaw - divSide * divMag) or false
+        divPick, divMode = 45, (divSide ~= 0 and 1 or 0)
+        local eyeNow = math_abs(wrap180(yaw - lby))
+        local latch = s.defActive and s.defPre ~= nil
+        if not latch and s.saneEye ~= nil and eyeNow > 92 then latch = true end
+        if latch and (s.cls or 0) ~= 3 and (s.spinN or 0) < 3
+            and cfg.div_latch ~= false and curDs < 2 then
+            local base = s.saneEye or yaw
+            if s.defActive then
+                base = s.defPre or base
+                if (s.defTicks or 0) > 0 and s.defLatch ~= nil then base = s.defLatch end
+            end
+            ca[47] = wrap180(base)
+            divPick, divMode = 47, 2
+        end
+        if cfg.div_spin ~= false and now >= (s.spinBan or 0) and isNum(s.eyeRate)
+            and math_abs(s.eyeRate) >= 120 and (s.spinN or 0) >= 3 then
+            local off = clamp(s.eyeRate * Resolver.latencyValue(), -86, 86)
+            ca[48] = wrap180(yaw + off)
+            divPick, divMode = 48, 3
+        end
+    end
+    if ca[45] == nil then ca[45] = false end
+    if ca[46] == nil then ca[46] = false end
+    if ca[47] == nil then ca[47] = false end
+    if ca[48] == nil then ca[48] = false end
+    s.divPick, s.divMode, s.divSide, s.divMag = divPick, divMode, divSide, divMag
+
+    ca[15] = ref + 58
+    ca[16] = ref - 58
+    ca[17] = ref + 86
+    ca[18] = ref - 86
+    ca[26] = lby - (yaw - lby)
+    ca[27] = lby - (ref - lby)
+    ca[40] = lby + (yaw - lby)
+    ca[41] = yaw + 86
+    ca[42] = yaw - 86
+    ca[43] = lby + (ref - lby)
+    ca[28] = lby + 86
+    ca[29] = lby - 86
+    ca[30] = lby
+    ca[31] = lby + 45
+    ca[32] = lby + 90
+    ca[33] = lby + 135
+    ca[34] = lby + 180
+    ca[35] = lby - 45
+    ca[36] = lby - 90
+    ca[37] = lby - 135
+    ca[38] = yaw + 86
+    ca[39] = yaw - 86
+    ca[19] = s.mirT[ctx] > now and (ref + s.mirO[ctx]) or false
+    ca[4] = false
+    ca[12] = false
+    if isTarget and Resolver.animOK then
+        local ok, anim = pcall(get_anim, p)
+        if ok then
+            if type(anim) == "table" then
+                local g, t = anim.goal_feet_yaw, anim.torso_yaw
+                if type(g) == "number" and g - g == 0 then
+                    local e = (g - lby + 180) % 360 - 180
+                    if e >= 6 or e <= -6 then ca[4] = g end
+                end
+                if type(t) == "number" and t - t == 0 then
+                    local e1 = (t - lby + 180) % 360 - 180
+                    local e2 = (t - ref + 180) % 360 - 180
+                    if (e1 >= 6 or e1 <= -6) and (e2 >= 6 or e2 <= -6) then ca[12] = t end
+                end
+            end
+        else
+            Resolver.animFails = Resolver.animFails + 1
+            if Resolver.animFails >= 3 then Resolver.animOK = false end
+        end
+    end
+
+    ca[20] = false
+    s.arms = nil
+    if isTarget and Arms.on then
+        local ok, axis = pcall(armsAxis, p)
+        if ok then
+            if axis ~= nil then
+                s.arms = axis
+                if legit then
+                    armsFit(Arms.truth, axis, yaw)
+                elseif speed < 2 and not inAir then
+                    armsFit(Arms.feet, axis, lby)
+                end
+                if Arms.ok then ca[20] = Arms.sign * axis + Arms.shift end
+            end
+        else
+            Arms.fails = Arms.fails + 1
+            if Arms.fails >= 3 then Arms.on = false end
+        end
+    end
+
+    ca[21], ca[22], ca[23], ca[24], ca[25] = false, false, false, false, false
+    do
+        local sg = s.gapSign or 0
+        if sg ~= 0 then
+            ca[21] = wrap180(lby + 86 * sg)
+            ca[22] = wrap180(lby - 86 * sg)
+        end
+    end
+    if isTarget and s ~= nil then
+        local h = s.yawHist
+        if h == nil then
+            h = {}
+            s.yawHist = h
+            s.yawN = 0
+        end
+        local c = (s.yawCount or 0) + 1
+        s.yawCount = c
+        local n = (c - 1) % 16 + 1
+        s.yawN = math_min(c, 16)
+        h[n] = wrap180(ref)
+        local fh = s.feetHist
+        if fh == nil then
+            fh = {}
+            s.feetHist = fh
+        end
+        fh[n] = wrap180(lby)
+        if c >= 6 then
+            local fmx, fmn = -9999, 9999
+            for i = 1, 16 do
+                local v = fh[i]
+                if v ~= nil then
+                    if v > fmx then fmx = v end
+                    if v < fmn then fmn = v end
+                end
+            end
+            s.lbySpread = fmx - fmn
+        end
+        Resolver.staticRead(s, now)
+        Resolver.classify(s, now)
+    end
+    local prevAng = s.angPrev
+    local prevAt = s.angPrevAt
+    if prevAng ~= nil and prevAt ~= nil and now > prevAt + 0.004 then
+        local d = (lby - prevAng + 180) % 360 - 180
+        local inst = d / (now - prevAt)
+        if inst > 900 then inst = 900 elseif inst < -900 then inst = -900 end
+        s.rotRate = (s.rotRate or 0) * 0.7 + inst * 0.3
+    end
+    s.angPrev = lby
+    s.angPrevAt = now
+    do
+        local gap = wrap180(yaw - lby)
+        local sg = gap > 3 and 1 or (gap < -3 and -1 or 0)
+        if sg ~= 0 then
+            if s.lastGapSign ~= nil and sg ~= s.lastGapSign then
+                s.gapFlipAt = now
+                s.gapFlipN = (s.gapFlipN or 0) + 1
+            end
+            s.gapSign = sg
+            s.lastGapSign = sg
+        end
+        if s.gapFlipAt ~= nil and s.prevFlipAt ~= nil then
+            s.flipPeriod = (s.flipPeriod or 0) * 0.6 + (s.gapFlipAt - s.prevFlipAt) * 0.4
+        end
+        if s.gapFlipAt ~= nil then s.prevFlipAt = s.gapFlipAt end
+    end
+    do
+        local gap = wrap180(yaw - lby)
+        s.eyeGap = gap
+        local gh = s.gapHist
+        if gh == nil then
+            gh = {}
+            s.gapHist = gh
+            s.gapN = 0
+        end
+        local c = (s.gapCount or 0) + 1
+        s.gapCount = c
+        local n = (c - 1) % 16 + 1
+        s.gapN = math_min(c, 16)
+        gh[n] = gap
+        local mag = math_abs(gap)
+        local c2 = (s.gapAbsCount or 0) + 1
+        s.gapAbsCount = c2
+        s.gapAbsN = math_min(c2, 16)
+        local nh = s.gapAbsHist
+        if nh == nil then
+            nh = {}
+            s.gapAbsHist = nh
+        end
+        nh[(c2 - 1) % 16 + 1] = mag
+        if s.gapAbsN >= 8 then
+            local amx, amn = -9999, 9999
+            for i = 1, 16 do
+                local v = nh[i]
+                if v ~= nil then
+                    if v > amx then amx = v end
+                    if v < amn then amn = v end
+                end
+            end
+            s.magSpread = amx - amn
+            s.magMedian = (amx + amn) * 0.5
+        else
+            s.magSpread = 999
+            s.magMedian = 0
+        end
+        if s.gapN >= 6 then
+            local mx, mn = -9999, 9999
+            for i = 1, 16 do
+                local v = gh[i]
+                if v ~= nil then
+                    if v > mx then mx = v end
+                    if v < mn then mn = v end
+                end
+            end
+            s.gapSpread = mx - mn
+            s.gapStable = (mx - mn) < 26 and math_abs(gap) >= 8
+        else
+            s.gapSpread = 999
+            s.gapStable = false
+        end
+    end
+    if isTarget then
+        if math_abs(s.eyeGap or 0) <= 92 then
+            s.saneEye = yaw
+            if s.defActive then
+                s.defPre = yaw
+                local pg = wrap180(yaw - lby)
+                s.defSide = pg >= 0 and 1 or -1
+            end
+            if s.defActive and now >= (s.defUntil or 0) then s.defActive = false end
+            if s.defActive and s.defPre ~= nil
+                and math_abs(((lby - s.defPre + 180) % 360) - 180) > 8 then
+                s.defActive = false
+            end
+        else
+            if not s.defActive then
+                s.defPre = s.saneEye or yaw
+                local pg = wrap180((s.defPre or 0) - lby)
+                s.defSide = pg >= 0 and 1 or -1
+            end
+            s.defActive = true
+            s.defUntil = now + 0.35
+        end
+        if s.defActive and s.defPre ~= nil then
+            local side = s.defSide or 1
+            ca[26] = wrap180(s.defPre)
+            ca[27] = wrap180(s.defPre - 58 * side)
+            ca[28] = wrap180(s.defPre + 86 * side)
+            ca[29] = wrap180(yaw + 58 * side)
+        end
+        if (s.gapN or 0) >= 6 then
+            local gh = s.gapHist
+            local ps, pn, ns, nn = 0, 0, 0, 0
+            for i = 1, 16 do
+                local v = gh[i]
+                if v ~= nil then
+                    if v > 3 then
+                        ps = ps + v
+                        pn = pn + 1
+                    elseif v < -3 then
+                        ns = ns + v
+                        nn = nn + 1
+                    end
+                end
+            end
+            if pn >= 2 and nn >= 2 then
+                s.clusPos = ps / pn
+                s.clusNeg = ns / nn
+                ca[23] = wrap180(lby + s.clusPos)
+                ca[24] = wrap180(lby + s.clusNeg)
+                s.clusAt = now + 0.25
+            end
+            local gq = math_floor((s.eyeGap or 0) / 5 + 0.5) * 5
+            if s.cycLast == nil or math_abs(gq - s.cycLast) > 6 then
+                local q = s.cycSeq
+                if q == nil then
+                    q = {}
+                    s.cycSeq = q
+                end
+                s.cycN = (s.cycN or 0) + 1
+                q[(s.cycN - 1) % 6 + 1] = gq
+                s.cycLast = gq
+            end
+            local q = s.cycSeq
+            if q ~= nil and (s.cycN or 0) >= 6 then
+                local v1 = q[(s.cycN - 6) % 6 + 1]
+                local v2 = q[(s.cycN - 5) % 6 + 1]
+                local v3 = q[(s.cycN - 4) % 6 + 1]
+                local v4 = q[(s.cycN - 3) % 6 + 1]
+                local v5 = q[(s.cycN - 2) % 6 + 1]
+                local v6 = q[(s.cycN - 1) % 6 + 1]
+                if v1 == v4 and v2 == v5 and v3 == v6 and v1 ~= v2 and v2 ~= v3 and v1 ~= v3 then
+                    s.cycPredAt = now + 0.1
+                else
+                    s.cycPredAt = nil
+                end
+            else
+                s.cycPredAt = nil
+            end
+            local fp = s.flipPeriod
+            if fp ~= nil and fp > 0.03 and fp < 1.0 and s.gapFlipAt ~= nil and (s.gapSign or 0) ~= 0 then
+                local flips = math_floor((now - s.gapFlipAt) / fp)
+                local sg = s.gapSign
+                if flips % 2 == 1 then sg = -sg end
+                ca[24] = wrap180(lby + (sg > 0 and (s.clusPos or 58) or (s.clusNeg or -58)))
+                s.jitPredAt = now + 0.25
+            else
+                s.jitPredAt = nil
+            end
+        end
+        if speed ~= nil and speed < 1.2 then
+            if s.stillAt == nil then
+                s.stillAt = now
+                s.lbyNext = now + 0.22
+            end
+            if now > (s.lbyNext or 0) + 0.12 then
+                s.lbyNext = (s.lbyNext or now) + 1.1
+                if now > s.lbyNext + 0.12 then s.lbyNext = now + 1.1 end
+            end
+            s.lbyWin = now >= (s.lbyNext or 0)
+        else
+            s.stillAt = nil
+            s.lbyWin = false
+        end
+    end
+    local ai = s.ai
+    local direct = nil
+    if s.directOff ~= nil and s.directUntil ~= nil and now < s.directUntil and mode ~= 3 then
+        direct = wrap180(ref + s.directOff)
+        ca[1] = direct
+        ca[2] = direct
+        ca[3] = direct
+    end
+    if cfg.res_pitchdesync ~= true and s.pd ~= nil then
+        if plist_set ~= nil then
+            pcall(plist_set, p, "Force pitch", false)
+            pcall(plist_set, p, "Force pitch value", 0)
+        end
+        if API3.resetpp ~= nil then pcall(API3.resetpp, p) end
+        s.pd = nil
+    elseif cfg.res_pitchdesync == true and isTarget then
+        local want = -89
+        if s.pdSeq ~= nil and s.pdSeq % 7 == 0 then want = 89 end
+        s.pdSeq = (s.pdSeq or 0) + 1
+        if s.pd ~= want or now >= (s.pdAt or 0) then
+            s.pd = want
+            s.pdAt = now + 1.0
+            if plist_set ~= nil then
+                pcall(plist_set, p, "Force pitch", true)
+                pcall(plist_set, p, "Force pitch value", want)
+            end
+            if API3.setpp ~= nil then pcall(API3.setpp, p, want) end
+            R.pitchForce = (R.pitchForce or 0) + 1
+        end
+    end
+
+    local animOff = nil
+    if cfg.res_anim ~= false and isTarget then
+        local okA, o = pcall(Resolver.animRead, p, now)
+        if okA and o ~= nil and Resolver.animUsable(s, o, now) then
+            animOff = o
+            s.animOff = o
+            ca[1] = wrap180(ref + o)
+            ca[2] = wrap180(ref + o)
+            ca[3] = wrap180(ref + o)
+            Resolver.animUsed = (Resolver.animUsed or 0) + 1
+        end
+    end
+
+    if mode == 6 then
+        for h = 1, NH do
+            if h ~= 26 and h ~= 27 and h ~= 28 and h ~= 29 and h ~= 15 and h ~= 16 then ca[h] = false end
+        end
+        ca[3] = lby
+        ca[15] = lby - (yaw - lby)
+        ca[16] = lby + (yaw - lby)
+    end
+    if isTarget and not legit and mode ~= 4 and mode ~= 5 and s.uniPin == nil
+        and s.pendingPin == true then
+        local seq = Resolver.F.cur(s, ctx, now)
+        if s.luckUntil ~= nil and now < s.luckUntil then
+            seq[1].v = s.luckOff
+            seq[1].hit = false
+        end
+        for i = 1, 4 do
+            local e = seq[i]
+            if e ~= nil then ca[14 + i] = wrap180(ref + e.v) end
+        end
+        local idx = 1
+        if mode ~= 1 and mode ~= 6 and cfg.res_fresh ~= false then
+            idx = Resolver.F.pick(s, ctx, s.shotOff, now)
+        else
+            idx = (s.fseqI or 0) % 4 + 1
+        end
+        s.pin = 14 + idx
+        s.pinUntil = mode == 1 and (now + 0.35) or (now + 0.75)
+    end
+    s.pendingPin = false
+
+    local lead = 0
+    local peekHold = false
+    local wasBehindWall = s.behindWall == true
+    s.behindWall = false
+    local peekLead = 0
+    local sec = Resolver.latencyValue()
+    local pingNow = Resolver.latency or Resolver.pingAvg or 0
+    local pingHigh = pingNow >= 0.06 or Resolver.pingSpike == true
+    if pingHigh then
+        local eyeRate = s.eyeRate
+        local eyeGap = math_abs(wrap180(yaw - lby))
+        local moving = (type(speed) == "number" and speed >= 0.5) or inAir or duck
+        local afterMiss = (s.misses or 0) > 0 and now - (s.lastMiss or 0) <= 4
+        local behindWall = nil
+        if isTarget then behindWall = targetBehindWall(p) end
+        s.behindWall = behindWall == true
+        local canGuard = behindWall == nil or behindWall == true or afterMiss
+        local freshPeek = type(eyeRate) == "number" and math_abs(eyeRate) >= 140
+            and eyeGap >= 18 and (moving or afterMiss) and canGuard
+        if freshPeek then s.peekUntil = now + 0.85 end
+        peekHold = now < (s.peekUntil or 0)
+    end
+    if cfg.ping_comp ~= false and pingHigh and mode ~= 3 then
+        if s.rotRate ~= nil then
+            local cap = (jitter or math_abs(s.rotRate) > 150) and 0 or 8
+            if cap > 0 then
+                lead = clamp(s.rotRate * sec, -cap, cap)
+            end
+        end
+        if peekHold then
+            peekLead = clamp((s.eyeRate or 0) * sec * 0.75, -24, 24)
+            if math_abs(peekLead) < 0.5 then peekLead = 0 end
+        end
+        s.lead = lead
+        if lead > 0.5 or lead < -0.5 then
+            for h = 1, NH do
+                if ca[h] then ca[h] = wrap180(ca[h] + lead) end
+            end
+        else
+            lead = 0
+        end
+    end
+    if peekHold and not legit then s.peekYaw = wrap180(yaw + peekLead) end
+    local latchHold = now < (s.dtLatchUntil or 0)
+    local directYaw = yaw
+    if hasDelta and type(dd) == "number" then directYaw = wrap180(lby - dd) end
+    if latchHold and s.dtLatchYaw ~= nil then
+        peekHold = true
+        ca[10] = wrap180(s.dtLatchYaw)
+        s.peekYaw = ca[10]
+    elseif cfg.peek_guard ~= false and peekHold and not legit then
+        ca[10] = wrap180(directYaw + peekLead)
+        s.peekYaw = ca[10]
+    end
+    if wasBehindWall and not s.behindWall then
+        if has(client, "latency") then
+            local ok, latency = pcall(client.latency)
+            if ok and type(latency) == "number" and latency >= 0 and latency < 1 then
+                Resolver.latency = latency
+                Resolver.pingAvg = latency
+                Resolver.pingDev = 0
+                Resolver.pingSpike = false
+            end
+        end
+        s.peekUntil = 0
+        s.peekYaw = nil
+        s.dtLatchUntil = 0
+        s.dtLatchYaw = nil
+        s.misses = 0
+        s.lastMiss = nil
+    end
+    if mode == 5 then
+        if ai == nil then ai = Resolver.aiGet(s) end
+        local fav = Resolver.predLocal(ai, ctx)
+        if fav == nil then fav = s.rotOff or 0 end
+        ca[25] = wrap180(lby + fav)
+        Resolver.aiRuns = (Resolver.aiRuns or 0) + 1
+        ca[2] = ref
+        ca[8] = ref
+        ca[15] = ref + 58
+        ca[16] = ref - 58
+        ca[17] = ref + 86
+        ca[18] = ref - 86
+        ca[19] = ref + 30
+        ca[3] = lby
+        ca[13] = ref + 29
+        ca[14] = ref - 29
+    end
+    if mode == 4 and not legit then
+        ai = Resolver.aiGet(s)
+        local base = lby
+        local pred = s.predCache
+        if pred == nil or s.predCtx ~= ctx or s.predAt == nil or tickN - s.predAt >= 2 or ai.head ~= s.predHead then
+            pred = Resolver.predLocal(ai, ctx)
+            if pred == nil then pred = s.rotOff or 0 end
+            s.predCache, s.predCtx, s.predAt = pred, ctx, tickN
+        end
+        if pred ~= nil then
+            ca[25] = wrap180(base + pred)
+            Resolver.aiRuns = (Resolver.aiRuns or 0) + 1
+        end
+    end
+
+    local uni = cfg.res_mode == "Universal"
+    s.uniPin = nil
+    if uni and not legit then
+        if s.defActive then
+            Resolver.uniMask = 4
+            s.uniPin = ({ 27, 29, 28, 26 })[(s.misses or 0) % 4 + 1]
+        elseif s.maskNone == true or (s.magMedian or 99) < 4 then
+            s.uniPin = 8
+            Resolver.uniMask = 1
+        elseif s.staticMask == true or s.gapStable == true or (s.magSpread or 999) < 14 or (s.lbySpread or 999) < 12 then
+            Resolver.uniMask = 2
+            local lock = nil
+            if s.uniLock ~= nil and now < (s.uniLockUntil or 0) then lock = s.uniLock
+            elseif s.staticHyp ~= nil and now < (s.staticLock or 0) then lock = s.staticHyp end
+            if s.cycPredAt ~= nil and now < s.cycPredAt then
+                s.uniPin = ca[9] and 9 or 30
+            elseif lock ~= nil and ca[lock] then
+                s.uniPin = lock
+            else
+                local step = s.uniStep or 1
+                if step > #UNI_LADDER and now - (s.uniMissAt or 0) > 3 then
+                    step = 1
+                    s.uniStep = 1
+                end
+                if step == 1 then
+                    local bestStep, bestB = nil, 0.35
+                    for i = 1, #UNI_LADDER do
+                        local h = UNI_LADDER[i]
+                        if ca[h] and (G_HIT[h] + G_MISS[h]) >= 4 and G_BONUS[h] > bestB then
+                            bestStep, bestB = i, G_BONUS[h]
+                        end
+                    end
+                    if bestStep ~= nil then step = bestStep end
+                end
+                s.uniPin = nil
+                while step <= #UNI_LADDER do
+                    local h = UNI_LADDER[step]
+                    if ca[h] then
+                        s.uniPin = h
+                        s.uniStep = step
+                        break
+                    end
+                    step = step + 1
+                end
+            end
+        else
+            Resolver.uniMask = 3
+        end
+        if s.uniPin ~= nil then
+            s.pin = s.uniPin
+            s.pinUntil = now + 1.0
+        end
+    end
+
+    if (s.magMedian or 99) < 4 and (s.gapN or 0) >= 8 and not jitter and not directRead then
+        legit = true
+        s.divPick, s.pin, s.hitSide = nil, 0, nil
+    end
+    s.sampleAge = now - (s.sampleAt or now)
+    s.sampleAt = now
+
+    local hyp = s.hyp
+    local ang = 0
+
+    peekHold = now < (s.peekUntil or 0)
+    latchHold = now < (s.dtLatchUntil or 0)
+    local directPeek = latchHold or (cfg.peek_guard ~= false and peekHold)
+
+    local smallTrusted = directRead and not hasDelta
+
+    local keepDirect = cfg.body_lock ~= false and directRead
+    local directReady = (s.misses or 0) == 0 or directPeek or smallTrusted or keepDirect
+    local measuredYaw = directReady and ca[10] ~= false and ca[10] ~= nil
+        and (directPeek or directRead)
+
+    local lbyDirect = directReady and not directPeek and not directRead
+        and math_abs(wrap180(yaw - lby)) >= 20
+        and type(tw) == "number" and math_abs(tw) >= 8
+    if legit then
+        hyp = 0
+        ang = wrap180(ref)
+    else
+        local pinned = s.pin ~= nil and s.pin ~= 0 and now < (s.pinUntil or 0) and ca[s.pin] and true or false
+        if pinned and ((s.pin == 47 and not s.defActive) or (s.pin == 48 and s.divMode ~= 3)) then
+            pinned = false
+        end
+        if measuredYaw or lbyDirect then pinned = false end
+        if pinned then
+            hyp = s.pin
+        elseif full or s.rescore or hyp == 0 or not ca[hyp] then
+            s.rescore = false
+            local base = (ctx - 1) * NH
+            local score, block = s.score, s.block
+            local pin = now < s.pinUntil and s.pin or 0
+            local best, bestScore = 0, -1000000
+            local famBase = (ctx - 1) * NF
+            local fam = s.fam
+            local famB = s.famB
+            local wantJit = cfg.res_jit == false and jitter or s.jitConf
+            local scrS, scrH = s.scrS, s.scrH
+            if scrS == nil then
+                scrS, scrH = {}, {}
+                s.scrS, s.scrH = scrS, scrH
+            end
+            local nScr = 0
+            for h = 1, NH do
+                if ca[h] then
+                    local sc = H_PRIOR[h] + G_BONUS[h] + score[base + h]
+                    if block[base + h] > now then sc = sc - 12 end
+                    if cfg.res_auto and fam[famBase + H_FAM[h]] ~= nil then
+                        sc = sc + 0.6 * fam[famBase + H_FAM[h]]
+                    end
+                    if cfg.res_failed and not (cfg.body_lock ~= false and h == 10)
+                        and failedHit(s, ctx, ca[h], now) then sc = sc - 12 end
+                    if h == hyp then sc = sc + 0.3 end
+                    if h == 8 and wantJit then sc = sc + 2.4 end
+                    if h == 25 then sc = sc + 1.85 + (s.predHits or 0) * 0.25 end
+                    if h == 45 and ca[45] and s.divMode ~= 3 then sc = sc + (s.divMode == 0 and 46 or (s.divMode == 1 and 34 or 0)) end
+                    if h == 46 and ca[46] and s.divMode ~= 3 then sc = sc + 8 end
+                    if h == 47 and ca[47] then sc = sc + (s.divMode == 2 and 42 or 0) end
+                    if h == 48 and ca[48] then sc = sc + (s.divMode == 3 and 70 or 0) end
+                    if h == 10 and measuredYaw then sc = sc + 58 end
+                    if h == 3 and lbyDirect then sc = sc + 46 end
+                    if h == pin then sc = sc + 30 end
+                    if s.staticMask == true and h >= 26 and h <= 29 then sc = sc + 3.4 end
+                    if s.defActive and h >= 26 and h <= 29 then sc = sc + 6 end
+                    if s.lbyWin and h == 3 then sc = sc + 8 end
+                    if (h == 23 or h == 24) and s.clusAt ~= nil and now < s.clusAt then sc = sc + 5 end
+                    if h == 24 and s.jitPredAt ~= nil and now < s.jitPredAt then sc = sc + 5 end
+                    if s.staticLock ~= nil and now < s.staticLock and h == s.staticHyp then
+                        sc = sc + 12
+                    end
+                    if (s.sampleAge or 0) > 0.04 and h >= 26 then sc = sc - 4 end
+                    local bad = s.badA
+                    if bad ~= nil and not (cfg.body_lock ~= false and h == 10) then
+                        local a = ca[h]
+                        for bi = 1, (s.badN or 0) do
+                            local e = bad[bi]
+                            if e.t > now then
+                                local d = (a - e.a + 180) % 360 - 180
+                                if d < 5 and d > -5 then sc = sc - 22 end
+                            end
+                        end
+                    end
+                    if mode ~= 3 and s.hitOffUntil ~= nil and now < s.hitOffUntil then
+                        local d = (ca[h] or 0) - ref - s.hitOff
+                        if d > 4 then d = d - 360 elseif d < -4 then d = d + 360 end
+                        if d < 4 and d > -4 then sc = sc + 2.5 end
+                    end
+                    if mode == 5 then
+                        sc = sc + 4
+                        if s.testUntil ~= nil and now < s.testUntil and h == s.testWin then sc = sc + 6 end
+                        if h == 25 then sc = sc + 2 end
+                    end
+                    local fb = famB[(ctx - 1) * NF + H_FAM[h]]
+                    if fb ~= nil and fb > now then sc = sc - 8 end
+                    nScr = nScr + 1
+                    scrH[nScr] = h
+                    scrS[nScr] = sc
+                    if sc > bestScore then
+                        best = h
+                        bestScore = sc
+                    end
+                end
+            end
+            hyp = best
+            if bestScore > -100000 and s.rndPick ~= false then
+                local pool, n = s.hypPool, 0
+                if pool == nil then
+                    pool = {}
+                    s.hypPool = pool
+                end
+                for i = 1, nScr do
+                    if scrS[i] >= bestScore - 0.35 then
+                        n = n + 1
+                        pool[n] = scrH[i]
+                    end
+                end
+                if n > 1 then hyp = pool[1 + math_random(0, n - 1)] end
+            end
+        end
+        local cand = ca[hyp]
+        if cand then
+            ang = (cand + 180) % 360 - 180
+        else
+            hyp = 0
+            ang = yaw
+            Resolver.fallbacks = (Resolver.fallbacks or 0) + 1
+        end
+        if not legit and hyp == 0 and cfg.body_lock ~= false then
+            hyp = 3
+            ang = wrap180(lby)
+            Resolver.forcedFallbacks = (Resolver.forcedFallbacks or 0) + 1
+        end
+
+        if measuredYaw then
+            hyp = 10
+            ang = wrap180(ca[10])
+        elseif lbyDirect then
+            hyp = 3
+            ang = wrap180(lby)
+        end
+        if not legit and s.divPick ~= nil and ca[s.divPick] and not measuredYaw and not lbyDirect then
+            hyp = s.divPick
+            ang = wrap180(ca[hyp])
+            s.pin = hyp
+            s.pinUntil = now + 0.5
+            Resolver.divUsed = (Resolver.divUsed or 0) + 1
+        end
+    end
+
+    local pf, pv = false, 0
+    if not legit and hn >= 8 then
+        local c1, c2, c3 = pbc[1], pbc[2], pbc[3]
+        local mj, mc = 1, c1
+        if c2 > mc then mj = 2; mc = c2 end
+        if c3 > mc then mj = 3; mc = c3 end
+        if mj ~= b and mc * 10 >= hn * 6 then
+            pf = true
+            if #s.pHist >= 6 and s.pMed == s.pMed then
+                pv = s.pMed
+            else
+                pv = pbs[mj] / mc
+            end
+        end
+    end
+
+    if s.misses > 0 and now - s.lastMiss > 0.6 then
+        s.misses = s.misses - 1
+        s.lastMiss = now
+    end
+    local misses = s.misses
+    local threshold = mode == 1 and 3 or (mode == 3 and 1 or 2)
+    if mode == 5 then threshold = 64 end
+    if misses >= threshold then s.missLimit = true else s.missLimit = false end
+    s.baimUntil = 0
+    local baim = cfg.fd_baim ~= false and fd
+    local safe = false
+    if cfg.res_safe == true then
+        local fdSafe = fd and not baim
+        if legit then
+            safe = fdSafe
+        elseif mode == 1 then
+            safe = fdSafe or misses >= 2
+        elseif mode == 3 then
+            safe = true
+        else
+            safe = fdSafe or pf or misses >= 1
+        end
+    end
+
+    s.yaw = yaw
+    s.lby = lby
+    s.ref = ref
+    s.pitch = pitch
+    s.jitter = jitter
+    s.legit = legit
+    s.fd = fd
+    s.flick = pf
+    s.hyp = hyp
+    s.ang = ang
+    s.baim = baim
+    s.safe = safe
+
+    if cfg.res_mode == "Debug" and Resolver.logTick ~= Resolver.lastTick then
+        Resolver.logTick = Resolver.lastTick
+        local tag = isTarget and "pick" or "side"
+        if legit then tag = "legit" end
+        Resolver.note(tag, string_format("%s hyp=%d off=%.0f yaw=%.0f lby=%.0f ref=%.0f jit=%s dd=%.0f miss=%d ctx=%d",
+            tostring(s.name), hyp, wrap180(ang - lby), yaw, lby, ref, tostring(jitter), dd, s.misses, ctx))
+    end
+
+    s.wantYaw = ang
+    if isTarget and hyp ~= 0 then s.shotOff = wrap180(ang - ref) end
+    if isTarget or s.aForce == true then
+        applyOverrides(s, p, not legit, ang, pf, pv, baim, safe, now, isTarget)
+    end
+end
+
+local ENGINE_MODES = { [1] = "Adaptive", [2] = "Adaptive", [3] = "Freestanding", [4] = "Adaptive", [5] = "Adaptive" }
+function Resolver.staticRead(s, now)
+    local h = s.yawHist
+    local n = s.yawN or 0
+    if h == nil or n < 6 then return false end
+    local mx, mn, mean = -9999, 9999, 0
+    local c = 0
+    for i = 1, 16 do
+        local v = h[i]
+        if v ~= nil then
+            c = c + 1
+            mean = mean + v
+            if v > mx then mx = v end
+            if v < mn then mn = v end
+        end
+    end
+    if c < 6 then return false end
+    mean = mean / c
+    s.feetSpread = mx - mn
+    s.feetMean = mean
+    s.staticMask = (mx - mn) < 12 and math_abs(s.rotRate or 0) < 60
+    s.maskNone = s.staticMask and math_abs(s.eyeGap or 999) < 6
+    return s.staticMask
+end
+
+function Resolver.classify(s, now)
+    if now >= (s.clsAt or 0) then
+        s.clsAt = now + 0.25
+        local h = s.yawHist
+        local n = s.yawN or 0
+        local cls = 0
+        if n >= 8 then
+            local mx, mn, sum, flips = -9999, 9999, 0, 0
+            local prevSign = nil
+            for i = 1, n do
+                local v = h[i]
+                if v ~= nil then
+                    if v > mx then mx = v end
+                    if v < mn then mn = v end
+                    sum = sum + v
+                    local d = v - (h[i - 1] or v)
+                    local sg = d > 1 and 1 or (d < -1 and -1 or 0)
+                    if sg ~= 0 then
+                        if prevSign ~= nil and sg ~= prevSign then flips = flips + 1 end
+                        prevSign = sg
+                    end
+                end
+            end
+            local spread = mx - mn
+            if spread > 150 then cls = 3 end
+            if flips >= 6 and spread > 40 then cls = 1 end
+            if spread > 120 and flips < 4 then cls = 2 end
+            if spread <= 20 then cls = 4 end
+        end
+        if cls ~= 0 then s.cls = cls end
+    end
+    return s.cls or 0
+end
+
+function Resolver.animRead(p, now)
+    local R = Resolver
+    if R.animBroken then return nil end
+    if entity.get_anim_state == nil then R.animBroken = true return nil end
+    local ok, a = pcall(entity.get_anim_state, p)
+    if not ok then R.animBroken = true return nil end
+    if type(a) ~= "table" then return nil end
+    local eye = a.eye_angles_y
+    local feet = a.goal_feet_yaw
+    local des = a.desync
+    local off = nil
+    if type(eye) == "number" and type(feet) == "number" then off = wrap180(feet - eye) end
+    if (off == nil or math_abs(off) < 3) and type(des) == "number" then off = des end
+    if type(off) ~= "number" then return nil end
+    if math_abs(off) < 2 then
+        R.animZero = (R.animZero or 0) + 1
+        off = 0
+    else
+        R.animZero = 0
+    end
+    off = off * (R.animSign or 1)
+    if off > 86 then off = 86 elseif off < -86 then off = -86 end
+    return off, a
+end
+
+function Resolver.animUsable(s, off, now)
+    local R = Resolver
+    if off == nil or s == nil then return false end
+    if (s.cls == 2) or (s.cls == 3) then return false end
+    if s.noAA == true then return false end
+    if now < (R.animBan or 0) then return false end
+    return true
+end
+
+function Resolver.verify(p, s, ang, now, force)
+    local R = Resolver
+    if plist_get == nil then return end
+    if force ~= true then
+        if now < (R.verifyAt or 0) then return end
+        R.verifyAt = now + 0.12
+    end
+    local y = aimValue(ang)
+    if s ~= nil and (s.aForce ~= true or force == true) then
+        pcall(plist_set, p, K_FORCE, true)
+        s.aForce = true
+    end
+    if s == nil or s.aYaw ~= y or force == true then
+        pcall(plist_set, p, K_YAW, y)
+        if s ~= nil then s.aYaw = y end
+        R.reassert = (R.reassert or 0) + 1
+    end
+    pcall(plist_set, p, K_OFF, 0)
+    if s ~= nil then s.aOff = true end
+    if API3.getprop ~= nil and s ~= nil and type(s.aYaw) == "number" then
+        local ok, v = pcall(API3.getprop, p, "resolved_yaw")
+        if ok and type(v) == "number" then
+            s.propYaw = v
+            if math_abs(((v - s.aYaw + 180) % 360) - 180) > 6 then
+                R.propMismatch = (R.propMismatch or 0) + 1
+            end
+        end
+    end
+    local pwant = nil
+    if s ~= nil and s.aPF == true and type(s.aPV) == "number" then
+        pwant = s.aPV
+    elseif s ~= nil and type(s.pd) == "number" then
+        pwant = s.pd
+    end
+    if pwant ~= nil then
+        local cur = nil
+        if API3.getpp ~= nil then
+            local ok, v = pcall(API3.getpp, p)
+            if ok and type(v) == "number" then cur = v end
+        end
+        if cur == nil and API3.getprop ~= nil then
+            local ok, v = pcall(API3.getprop, p, "resolved_pitch")
+            if ok and type(v) == "number" then cur = v end
+        end
+        if cur == nil or math_abs(cur - pwant) > 1 then
+            pcall(plist_set, p, K_PV, pwant)
+            pcall(plist_set, p, K_PF, true)
+            if API3.setpp ~= nil then pcall(API3.setpp, p, pwant) end
+            if type(s.pd) == "number" then s.pdAt = now + 1.0 end
+            R.pitchReassert = (R.pitchReassert or 0) + 1
+        end
+    end
+end
+
+local function readPMin(p)
+    if plist_get == nil or p == nil then return nil, nil end
+    local ok, v = pcall(plist_get, p, K_MINDMG)
+    if ok and type(v) == "number" then return K_MINDMG, v end
+    ok, v = pcall(plist_get, p, K_MINDMG2)
+    if ok and type(v) == "number" then return K_MINDMG2, v end
+    return nil, nil
+end
+
+local function restorePMin()
+    local R = Rage
+    if R.pMinP == nil then return end
+    if R.pMinSet ~= nil and R.pMinKey ~= nil and R.pMinSaved ~= nil and plist_set ~= nil then
+        local cur = nil
+        if plist_get ~= nil then
+            local ok, v = pcall(plist_get, R.pMinP, R.pMinKey)
+            if ok and type(v) == "number" then cur = v end
+        end
+
+        if cur == nil or cur == R.pMinSet then
+            pcall(plist_set, R.pMinP, R.pMinKey, R.pMinSaved)
+        end
+    end
+    R.pMinP, R.pMinKey, R.pMinSaved, R.pMinSet = nil, nil, nil, nil
+end
+
+local function armPMin(p, floor)
+    local R = Rage
+    if p ~= R.pMinP then
+        restorePMin()
+        if p ~= nil then
+            R.pMinP = p
+            R.pMinKey, R.pMinSaved = readPMin(p)
+        end
+    elseif R.pMinKey == nil and p ~= nil then
+        R.pMinKey, R.pMinSaved = readPMin(p)
+    end
+    if R.pMinP == nil or R.pMinKey == nil or plist_set == nil then return end
+    R.pMinSet = floor
+    pcall(plist_set, R.pMinP, R.pMinKey, floor)
+end
+
+local function preFloor(hp, baim)
+    local floor
+    if baim == true then
+        floor = tonumber(cfg.pre_dmg_body)
+        if floor == nil or floor - floor ~= 0 then floor = 34 end
+    else
+        floor = tonumber(cfg.pre_dmg)
+        if floor == nil or floor - floor ~= 0 then floor = 100 end
+    end
+    floor = math_floor(floor + 0.5)
+    if floor < 1 then floor = 1 end
+    local h = tonumber(hp)
+    if h ~= nil and h == h and h > 0 then
+        h = math_floor(h)
+        if h < 1 then h = 1 end
+        if baim == true then
+            if h < floor then floor = h end
+        elseif floor >= 100 then
+            floor = h
+        end
+    end
+    return floor
+end
+
+local function setPreShoot(on, hp, p, baim, now)
+    local R = Rage
+    if on then
+        now = tonumber(now) or 0
+        local floor = preFloor(hp, baim)
+        armPMin(p, floor)
+
+        if not R.preHc and has(rage, "override_hitchance") then
+            local saved = nil
+            if has(rage, "get_hitchance") then
+                local ok, v = pcall(rage.get_hitchance)
+
+                if ok and type(v) == "number" then saved = v end
+            end
+            R.hcSaved = saved
+            R.preHc = true
+        end
+
+        if not R.preDmg and has(rage, "override_min_damage") then
+            local saved = nil
+            if has(rage, "get_min_damage") then
+                local ok, v = pcall(rage.get_min_damage)
+                if ok and type(v) == "number" then saved = v end
+            end
+            R.dmgSaved = saved
+            R.preDmg = pcall(rage.override_min_damage, floor) and true or false
+            if R.preDmg then R.dmgSet = floor end
+        end
+
+        if R.preSafe == nil and has(rage, "override_force_safe_point")
+            and has(rage, "is_force_safe_point") then
+            local ok, v = pcall(rage.is_force_safe_point)
+            if ok and type(v) == "boolean" then
+                R.safeSaved = v
+                R.preSafe = pcall(rage.override_force_safe_point, false) and true or false
+            end
+        end
+
+        if R.preHc then
+            local want = 0
+            local hold = Resolver.spreadUntil or 0
+            if hold ~= 0 and now >= hold then
+                Resolver.spreadUntil = 0
+                Resolver.spreadP = nil
+                hold = 0
+            end
+            if hold ~= 0 and p ~= nil and Resolver.spreadP == p then
+                local hc = type(R.hcSaved) == "number" and R.hcSaved or 0
+                want = hc < 40 and hc or 40
+            end
+            local cur = nil
+            if has(rage, "get_hitchance") then
+                local ok, v = pcall(rage.get_hitchance)
+                if ok and type(v) == "number" then cur = v end
+            end
+            if R.hcSet ~= want or (cur ~= nil and cur ~= want) then
+                if pcall(rage.override_hitchance, want) then R.hcSet = want end
+            end
+        end
+        if R.preDmg then
+            R.dmgSet = floor
+            pcall(rage.override_min_damage, floor)
+        end
+        if R.preSafe then pcall(rage.override_force_safe_point, false) end
+    else
+        if R.preHc then
+            local cur = nil
+            local ok, v = pcall(rage.get_hitchance)
+            if ok and type(v) == "number" then cur = v end
+
+            if cur == nil or cur == 0 or cur == R.hcSet
+                or (R.hcSaved ~= nil and cur == R.hcSaved)
+                or R.hcSaved == nil then
+                pcall(rage.override_hitchance, R.hcSaved or 60)
+            end
+            R.preHc = false
+            R.hcSaved = nil
+            R.hcSet = nil
+        end
+        if R.preDmg then
+            local cur = nil
+            local ok, v = pcall(rage.get_min_damage)
+            if ok and type(v) == "number" then cur = v end
+
+            if cur == nil or R.dmgSet == nil or cur == R.dmgSet
+                or (R.dmgSaved ~= nil and cur == R.dmgSaved)
+                or R.dmgSaved == nil then
+                pcall(rage.override_min_damage, R.dmgSaved or 30)
+            end
+            R.preDmg = false
+            R.dmgSaved = nil
+            R.dmgSet = nil
+        end
+        if R.preSafe then
+            pcall(rage.override_force_safe_point, R.safeSaved == true)
+            R.preSafe = nil
+            R.safeSaved = false
+        end
+        restorePMin()
+    end
+end
+
+local function forceSafe(p)
+    if p == nil or plist_set == nil then return end
+    if Force.safeP ~= p then
+        if Force.safeP ~= nil then
+            pcall(plist_set, Force.safeP, K_SAFE, Force.safeSaved or "-")
+        end
+        local saved = "-"
+        if plist_get ~= nil then
+            local ok, v = pcall(plist_get, p, K_SAFE)
+            if ok and v ~= nil and v ~= false then saved = v end
+        end
+        Force.safeP, Force.safeSaved = p, saved
+    end
+    pcall(plist_set, p, K_SAFE, "-")
+end
+
+local function forceSafeDrop()
+    if Force.safeP ~= nil and plist_set ~= nil then
+        pcall(plist_set, Force.safeP, K_SAFE, Force.safeSaved or "-")
+    end
+    Force.safeP, Force.safeSaved = nil, nil
+end
+
+function Force.release()
+    local F = Force
+    if F.p ~= nil and plist_set ~= nil then
+        pcall(plist_set, F.p, K_FORCE, false)
+        if F.baimOn then pcall(plist_set, F.baimP or F.p, K_BAIM, F.baimSaved or "-") end
+    end
+    forceSafeDrop()
+    F.p, F.key, F.ex, F.exLead, F.at = nil, nil, nil, 0, nil
+    F.duck, F.duckTimes, F.fdUntil = nil, nil, nil
+    F.baimP, F.baimSaved, F.baimOn = nil, nil, false
+    F.hp = nil
+    F.missN, F.flip, F.kind, F.altN = 0, false, nil, nil
+    F.holdKind, F.holdAltN = nil, nil
+    F.gen = (F.gen or 0) + 1
+end
+
+function Force.poll(now)
+    local p = nil
+    local tgt = nil
+    if rage ~= nil then
+        local ok, t = pcall(function() return rage.get_target() end)
+        if ok and type(t) == "table" then tgt = t end
+    end
+    if tgt ~= nil then
+        p = tgt.player
+        if p == nil and tgt.slot ~= nil and entity ~= nil
+            and type(entity.get_player) == "function" then
+            local ok, pl = pcall(entity.get_player, tgt.slot)
+            if ok then p = pl end
+        end
+    end
+    local info = nil
+    if p ~= nil and get_info ~= nil then
+        local ok, v = pcall(get_info, p)
+        if ok and type(v) == "table" and v.is_alive ~= false and v.position ~= nil then
+            info = v
+        end
+    end
+
+    local grace = info == nil and Force.p ~= nil and Force.p == p
+        and Force.at ~= nil and now - Force.at <= 0.2
+    local fd = duckSpam(Force, info ~= nil and info.is_crouching == true, now)
+    setPreShoot(cfg.pre_shoot == true,
+        info ~= nil and info.health or (grace and Force.hp or nil), p,
+        cfg.fd_baim ~= false and fd, now)
+    if info == nil then
+        if grace and cfg.body_lock ~= false then return end
+        Force.release()
+        return
+    end
+
+    local key = keyOf(p)
+    if Force.p ~= nil and (Force.p ~= p or Force.key ~= key) then Force.release() end
+    Force.hp = info.health
+    if cfg.body_lock == false then
+        Force.release()
+        if cfg.pre_shoot == true then forceSafe(p) end
+        return
+    end
+
+    if cfg.pre_shoot == true then forceSafe(p) else forceSafeDrop() end
+
+    local yaw, lby, dd, tw = info.yaw, info.lby, info.desync_delta, info.twist_deg
+    if type(yaw) ~= "number" or yaw - yaw ~= 0 then
+        yaw = nil
+        if get_angles ~= nil then
+            local ok, a, b = pcall(get_angles, p)
+            if ok and type(b) == "number" and b - b == 0 then yaw = b end
+        end
+    end
+    if type(lby) ~= "number" or lby - lby ~= 0 then
+        lby = nil
+        if get_lby ~= nil then
+            local ok, v = pcall(get_lby, p)
+            if ok and type(v) == "number" and v - v == 0 then lby = v end
+        end
+    end
+    if yaw == nil and lby == nil then
+        Force.release()
+        return
+    end
+    if yaw == nil then yaw = lby end
+    if lby == nil then lby = yaw end
+    if type(dd) ~= "number" or dd - dd ~= 0 then dd = 0 end
+    if dd > 86 then dd = 86 elseif dd < -86 then dd = -86 end
+
+    if cfg.fd_baim ~= false and fd then
+        if Force.baimP ~= p then
+            if Force.baimP ~= nil and plist_set ~= nil then
+                pcall(plist_set, Force.baimP, K_BAIM, Force.baimSaved or "-")
+            end
+            local saved = "-"
+            if plist_get ~= nil then
+                local ok, v = pcall(plist_get, p, K_BAIM)
+                if ok and v ~= nil and v ~= false then saved = v end
+            end
+            Force.baimP, Force.baimSaved = p, saved
+        end
+        if not Force.baimOn then
+            pcall(plist_set, p, K_BAIM, "Force")
+            Force.baimOn = true
+        end
+    elseif Force.baimOn then
+        if Force.baimP ~= nil then pcall(plist_set, Force.baimP, K_BAIM, Force.baimSaved or "-") end
+        Force.baimP, Force.baimSaved, Force.baimOn = nil, nil, false
+    end
+
+    local base, other = nil, nil
+    if math_abs(dd) >= 1.2 then
+        base = wrap180(lby - dd)
+        other = wrap180(lby + dd)
+    elseif math_abs(wrap180(yaw - lby)) < 8 then
+        base = wrap180(yaw)
+        other = base
+    else
+        base = wrap180(lby)
+        other = base
+    end
+    local function altAngle(n)
+        if n == 2 then return wrap180(yaw) end
+        if n == 3 then
+            if type(tw) == "number" and tw ~= 0 then return wrap180(lby + tw) end
+            return other
+        end
+        return wrap180(lby)
+    end
+    local m = Force.missN or 0
+    local altN, kind = nil, nil
+    if Force.holdKind == "alt" and Force.holdAltN ~= nil then
+        altN, kind = Force.holdAltN, "alt"
+    elseif m >= 4 and m <= 6 then
+        altN, kind = m - 3, "alt"
+    elseif Force.flip then
+        kind = "other"
+    else
+        kind = "base"
+    end
+    local ang
+    if kind == "alt" then
+        ang = altAngle(altN)
+        Resolver.fallbacks = (Resolver.fallbacks or 0) + 1
+    elseif kind == "other" then ang = other
+    else ang = base end
+    if cfg.extrapolate ~= false then
+        local lead = Resolver.extrapAngle(Force, ang, now)
+        if lead ~= 0 then ang = wrap180(ang + lead) end
+    else
+        Force.ex, Force.exLead = nil, 0
+    end
+    if plist_set == nil then return end
+    Force.kind, Force.altN = kind, altN
+    Force.p, Force.key, Force.at = p, key, now
+    pcall(plist_set, p, K_OFF, 0)
+    pcall(plist_set, p, K_FORCE, true)
+    pcall(plist_set, p, K_YAW, aimValue(ang))
+end
+
+function Force.result(rec, hit, reasonKey)
+    local F = Force
+    if rec == nil or rec.forceKind == nil then return end
+    if rec.forceP ~= nil and F.p ~= rec.forceP then return end
+    if rec.forceGen ~= nil and F.gen ~= rec.forceGen then return end
+    if hit then
+        Resolver.spreadUntil = 0
+        Resolver.spreadP = nil
+        if rec.forceKind == "alt" and rec.forceAltN == 2 then
+            F.holdKind, F.holdAltN = "alt", rec.forceAltN
+        else
+            F.holdKind, F.holdAltN = nil, nil
+            F.flip = rec.forceKind == "other"
+        end
+        F.missN = 0
+        return
+    end
+    if reasonKey == "spread" then
+        Resolver.spreadUntil = clock() + 0.6
+        Resolver.spreadP = rec.forceP
+        return
+    end
+    if reasonKey == "occlusion" or reasonKey == "death" then return end
+    F.holdKind, F.holdAltN = nil, nil
+    local m = (F.missN or 0) + 1
+    if m >= 7 then
+        F.missN, F.flip = 0, false
+    else
+        F.missN = m
+        if m == 2 or m == 3 then
+            F.flip = not F.flip
+            Resolver.directFlips = (Resolver.directFlips or 0) + 1
+        end
+    end
+end
+
+function Resolver.syncEngine(on)
+    local R = Resolver
+    local wantOn = on == true and cfg.res == true
+    if R.engOn == nil or R.engOn ~= wantOn then
+        R.engOn = wantOn
+        if has(rage, "set_resolver_enabled") then pcall(rage.set_resolver_enabled, wantOn) end
+    end
+    if not wantOn then
+        return
+    end
+    local mode = Resolver.modeNum()
+    if has(rage, "is_resolver_enabled") and (R.engWatchAt or 0) <= clock() then
+        R.engWatchAt = clock() + 0.5
+        local okE, on2 = pcall(rage.is_resolver_enabled)
+        if okE and on2 ~= true then
+            pcall(rage.set_resolver_enabled, true)
+            R.engTakeovers = (R.engTakeovers or 0) + 1
+            Contention.takeovers = Contention.takeovers + 1
+        end
+    end
+    local wantMode = ENGINE_MODES[mode] or "Adaptive"
+    if R.engMode ~= wantMode then
+        R.engMode = wantMode
+        if has(rage, "set_resolver_mode") then pcall(rage.set_resolver_mode, wantMode) end
+    end
+    local wantLim = cfg.cycle_after
+    if type(wantLim) ~= "number" or wantLim < 1 then wantLim = 2 end
+    if wantLim > 5 then wantLim = 5 end
+    if R.engLim ~= wantLim then
+        R.engLim = wantLim
+        if has(rage, "set_resolver_miss_limit") then pcall(rage.set_resolver_miss_limit, wantLim) end
+    end
+    local wantBaim = 0
+    if R.engBaim ~= wantBaim then
+        R.engBaim = wantBaim
+        if has(rage, "set_resolver_baim_after_misses") then pcall(rage.set_resolver_baim_after_misses, wantBaim) end
+    end
+end
+
+function Resolver.modeNum()
+    local m = cfg.res_mode
+    if m == "Aggressive" then return 1 end
+    if m == "Static" then return 6 end
+    if m == "Safe" then return 3 end
+    if m == "AI" or m == "Debug" then return 4 end
+    if m == "Test" then return 5 end
+    return 2
+end
+
+function Resolver.isUniversal()
+    return cfg.res_mode == "Universal"
+end
+
+function Resolver.note(tag, text)
+    if cfg.res_mode ~= "Debug" then return end
+    local D = Resolver.log
+    if D == nil then
+        D = {}
+        Resolver.log = D
+        Resolver.logN = 0
+        Resolver.logI = 0
+    end
+    local i = (Resolver.logI or 0) % 24 + 1
+    Resolver.logI = i
+    D[i] = string_format("%6.2f %s %s", clock() % 1000, tag, text)
+    Resolver.logN = math_min((Resolver.logN or 0) + 1, 24)
+    if cfg.log_res then log("[res] " .. tag .. " " .. text, 190, 200, 255) end
+end
+
+function Resolver.tick(now, tickN)
+    local R = Resolver
+    if tickN % 8 == 0 and has(client, "latency") then
+        local ok, v = pcall(client.latency)
+        if ok and type(v) == "number" and v >= 0 and v < 1 then
+            R.latency = v
+            local avg, dev = R.pingAvg, R.pingDev
+            if avg == nil then
+                R.pingAvg, R.pingDev = v, 0
+            else
+                R.pingAvg = avg + (v - avg) * 0.25
+                local sample = math_abs(v - R.pingAvg)
+                R.pingDev = dev and (dev + (sample - dev) * 0.2) or sample
+            end
+                        R.pingSpike = v > R.pingAvg + math_max(0.025, (R.pingDev or 0) * 2.5)
+        end
+    end
+    if tickN % 8 == 0 then publishProbe() end
+    R.tickN = tickN
+    R.ticks = (R.ticks or 0) + 1
+    local okTick, errTick = pcall(Resolver.tickBody, now, tickN)
+    if not okTick then
+        R.faults = (R.faults or 0) + 1
+        R.lastFault = tostring(errTick)
+        if R.faults <= 3 then report("resolver tick", errTick) end
+        if R.faults > 12 then pcall(Resolver.releaseAll) end
+    end
+end
+
+function Resolver.tickBody(now, tickN)
+    local R = Resolver
+    local sample = tickN % 8 == 0
+    local t0 = sample and clock() or 0
+    R.active = true
+    R.lastTick = tickN
+    local doResolve = cfg.res == true
+    local mode = Resolver.modeNum()
+    R.armed = doResolve or cfg.lethal == true or cfg.baimhp == true or cfg.adapthc == true
+    local lethalThr = Rage.lethalThr
+    local baimHp = cfg.baimhp and cfg.baimhp_val or 0
+    R.wepOn = cfg.thud == true
+    R.vis = R.wepOn or cfg.kfx == true
+    local live, liveN = R.live, 0
+
+    local states = R.states
+    local okTgt, tgt = pcall(rage.get_target)
+    if not okTgt then tgt = nil end
+    local tkey, tslot, tP = nil, nil, nil
+    if type(tgt) == "table" then
+        tP = tgt.player
+        tslot = tgt.slot
+        if tP == nil and tslot ~= nil and type(entity) == "table"
+            and type(entity.get_player) == "function" then
+            local okP, pl = pcall(entity.get_player, tslot)
+            if okP then tP = pl end
+        end
+        if tP ~= nil then
+            tkey = keyOf(tP)
+        elseif tslot ~= nil then
+            local ts = R.bySlot[tslot]
+            if ts ~= nil then tkey = ts.key end
+        end
+    end
+
+    R.tickPhase = (R.tickPhase or 0) + 1
+    local enemies = R.cache
+    if enemies == nil or (R.cacheAt or -1) < 0 or tickN - R.cacheAt >= 16 then
+        local okL, list = pcall(get_enemies)
+        if okL and type(list) == "table" then
+            enemies = list
+            R.cache = list
+            R.cacheAt = tickN
+            Roster.n = #list
+        else
+            enemies = R.cache
+        end
+    end
+    local stride = R.slow and R.stride or 1
+    if tickN % 32 == 0 then R.slow = (R.cost or 0) > 0.0016 end
+    local target = nil
+    if cfg.body_lock == false then
+        R.ownP, R.ownKey, R.ownYaw, R.ownLife = nil, nil, nil, nil
+    elseif R.ownKey ~= nil and tkey ~= nil and R.ownKey ~= tkey then
+        R.ownP, R.ownKey, R.ownYaw, R.ownLife = nil, nil, nil, nil
+    end
+    if R.ownP ~= nil and R.ownYaw ~= nil and R.ownLife ~= nil and tickN % 2 == 0 then
+        local so = R.states[R.ownKey]
+        if so ~= nil and so.alive == true and so.life == R.ownLife
+            and R.ownP == so.player and R.target == so then
+            pcall(Resolver.verify, R.ownP, so, R.ownYaw, now, true)
+        end
+    end
+    if enemies ~= nil and tkey ~= nil then
+        for i = 1, #enemies do
+            local p = enemies[i]
+            local key = keyOf(p)
+            if key ~= nil and key == tkey then
+                local s = states[key]
+                if s == nil then
+                    s = newState(key, p, now)
+                    states[key] = s
+                end
+                s.player = p
+                s.seen = tickN
+                target = s
+                local okE, errE = pcall(updateEnemy, s, p, now, tickN, true, true, doResolve, mode, lethalThr, baimHp)
+                if not okE then
+                    R.enemyFaults = (R.enemyFaults or 0) + 1
+                    R.lastEnemyFault = tostring(errE)
+                end
+                R.targetFresh = tickN
+                if s.alive then
+                    liveN = liveN + 1
+                    live[liveN] = s
+                end
+            end
+        end
+    end
+
+    if target == nil and tkey ~= nil and tP ~= nil then
+        local s = states[tkey]
+        if s == nil then
+            s = newState(tkey, tP, now)
+            states[tkey] = s
+        end
+        s.player = tP
+        s.seen = tickN
+        local okE, errE = pcall(updateEnemy, s, tP, now, tickN, true, true, doResolve, mode, lethalThr, baimHp)
+        if not okE then
+            R.enemyFaults = (R.enemyFaults or 0) + 1
+            R.lastEnemyFault = tostring(errE)
+        end
+        target = s
+        R.targetFresh = tickN
+        if s.alive then
+            liveN = liveN + 1
+            live[liveN] = s
+        end
+    end
+    for i = liveN + 1, R.liveN do live[i] = nil end
+    R.liveN = liveN
+    R.target = target
+
+    local preOn = cfg.pre_shoot == true and doResolve
+    local prePrev = R.preTarget
+    if prePrev ~= nil and (not preOn or prePrev ~= target) and prePrev.player ~= nil
+        and prePrev.aSafe == "-" and prePrev.saved ~= nil and plist_set ~= nil then
+        pcall(plist_set, prePrev.player, K_SAFE, prePrev.saved[2])
+        prePrev.aSafe = prePrev.saved[2]
+    end
+    setPreShoot(preOn, target ~= nil and target.hp or nil,
+        target ~= nil and target.player or nil, target ~= nil and target.baim == true, now)
+    if preOn and target ~= nil and target.player ~= nil and plist_set ~= nil then
+        pcall(plist_set, target.player, K_SAFE, "-")
+        target.aSafe = "-"
+    end
+    R.preTarget = preOn and target or nil
+
+    local fP = target ~= nil and target.player or nil
+    if R.forceP ~= nil and fP ~= R.forceP then
+        if plist_set ~= nil then pcall(plist_set, R.forceP, K_FORCE, false) end
+
+        if R.forceS ~= nil then release(R.forceS) end
+    end
+    R.forceP = fP
+    R.forceS = target
+    if target ~= nil and type(tslot) == "number" and target.slot == nil then
+        target.slot = tslot
+        R.bySlot[tslot] = target
+    end
+
+    if tickN % 32 == 0 then Resolver.sweepDT(now) end
+
+    if tickN % 64 == 0 then
+        for key, s in pairs(states) do
+            if tickN - s.seen > 64 or tickN < s.seen then
+                release(s)
+                states[key] = nil
+                if s.name ~= nil and R.byName[s.name] == s then R.byName[s.name] = nil end
+                if s.slot ~= nil and R.bySlot[s.slot] == s then R.bySlot[s.slot] = nil end
+            end
+        end
+    end
+
+    if sample then
+        local cost = clock() - t0
+        cost = R.cost + (cost - R.cost) * 0.25
+        R.cost = cost
+        if tickN % 32 == 0 then
+            R.stride = cost < 0.0008 and 1 or (cost < 0.0016 and 2 or (cost < 0.003 and 3 or 4))
+        end
+    end
+end
+
+function Resolver.releasePitch(s)
+    if s == nil or s.pd == nil then return end
+    s.pd = nil
+    if s.player ~= nil and plist_set ~= nil then
+        pcall(plist_set, s.player, "Force pitch", false)
+        pcall(plist_set, s.player, "Force pitch value", 0)
+    end
+    if s.player ~= nil and API3.resetpp ~= nil then pcall(API3.resetpp, s.player) end
+end
+
+function Resolver.dropOwnership()
+    local R = Resolver
+    R.ownP, R.ownKey, R.ownYaw, R.ownLife = nil, nil, nil, nil
+end
+
+function Resolver.releaseAll()
+    if Resolver.dropOwnership ~= nil then Resolver.dropOwnership() end
+    setPreShoot(false)
+    if Force.release ~= nil then pcall(Force.release) end
+    local R = Resolver
+    if R.forceP ~= nil and plist_set ~= nil then
+        pcall(plist_set, R.forceP, K_FORCE, false)
+    end
+    R.forceP = nil
+    R.forceS = nil
+    R.preTarget = nil
+    R.spreadUntil = 0
+    R.spreadP = nil
+    R.active = false
+    R.target = nil
+    for i = 1, R.liveN do R.live[i] = nil end
+    R.liveN = 0
+    for _, s in pairs(R.states) do release(s) end
+end
+
+function Resolver.resetMemory()
+    local R = Resolver
+    if Resolver.flushDT ~= nil then Resolver.flushDT() end
+    R.aiMem = {}
+    R.aiMemN = 0
+    R.aiRuns = 0
+    R.aiLive = 0
+    for _, s in pairs(R.states) do
+        s.ai = nil
+        local score, block = s.score, s.block
+        for i = 1, 4 * NH do
+            score[i] = 0
+            block[i] = 0
+        end
+        for c = 1, 4 do
+            s.memL[c] = false
+            s.memE[c] = false
+            s.memT[c] = 0
+            s.mirO[c] = 0
+            s.mirT[c] = 0
+        end
+        s.smallN = 0
+        s.smallHist = nil
+        s.misses = 0
+        s.streak = 0
+        s.ab = 0
+        s.abNext = 4
+        s.pin = 0
+        s.pinUntil = 0
+        s.pendingPin = false
+        s.baimUntil = 0
+        s.suspectUntil = 0
+        s.legitMiss = 0
+        s.uniStep = 1
+        s.uniLock = nil
+        s.staticHyp = nil
+        s.staticLock = 0
+        s.rescore = true
+    end
+    for h = 1, NH do
+        G_HIT[h] = 0
+        G_MISS[h] = 0
+        G_BONUS[h] = 0
+    end
+    R.hits = 0
+    R.misses = 0
+    R.reasonN = { resolver = 0, spread = 0, death = 0, occlusion = 0, unknown = 0 }
+    R.legitOK = true
+    R.legitHit = 0
+    R.legitMiss = 0
+    Arms.ok = false
+    for k = 1, 2 do
+        local a, b = Arms.truth[k], Arms.feet[k]
+        a[1] = 0
+        a[2] = 0
+        a[3] = 0
+        b[1] = 0
+        b[2] = 0
+        b[3] = 0
+    end
+    Arms.truth.n = 0
+    Arms.feet.n = 0
+    Resolver.saveStats()
+    publishProbe()
+    if has(rage, "reset_resolver_state") then pcall(rage.reset_resolver_state) end
+end
+
+function Resolver.fromTarget(t)
+    if t == nil then return nil end
+    local R = Resolver
+    local s = R.states[keyOf(t)]
+    if s ~= nil then return s end
+    local tp = type(t)
+    if tp == "number" then
+        return R.bySlot[t]
+    elseif tp == "string" then
+        s = R.byName[t]
+        if s == nil then
+            local n = tonumber(t)
+            if n ~= nil then s = R.bySlot[n] end
+        end
+        return s
+    end
+    return nil
+end
+
+function Resolver.feedback(rec, hit, head, resolverMiss, now)
+    local R = Resolver
+    local s = rec.s
+    if s == nil or s.life ~= rec.life or R.states[s.key] ~= s then return end
+    local hyp = rec.hyp
+
+    if hyp == 45 or hyp == 46 then
+        if resolverMiss then
+            local side = s.divSide
+            if side == nil or side == 0 then side = 1 end
+            s.hitSide = -side
+        elseif s.divSide ~= nil and s.divSide ~= 0 then
+            s.hitSide = s.divSide
+        end
+    elseif hyp == 47 or hyp == 48 then
+        if resolverMiss then
+            if hyp == 47 then s.defTicks = 0 end
+            if hyp == 48 then s.spinN, s.spinBan = 0, now + 2 end
+        elseif s.divSide ~= nil and s.divSide ~= 0 then
+            s.hitSide = s.divSide
+        end
+    end
+
+    if hyp == 0 then
+        if not rec.legit then return end
+        if hit then
+            s.misses = 0
+            s.streak = 0
+            s.pin = 0
+            s.hitSide = nil
+        end
+        if resolverMiss then
+            s.legitMiss = s.legitMiss + 1
+            local hold = 10 * s.legitMiss
+            if hold > 120 then hold = 120 end
+            s.suspectUntil = now + hold
+            s.misses = s.misses + 1
+            s.streak = s.streak + 1
+            s.lastMiss = now
+            R.misses = R.misses + 1
+            R.legitMiss = R.legitMiss + 1
+            if R.legitMiss >= 6 and R.legitMiss > R.legitHit then
+                R.legitOK = false
+                R.legitHold = now + 6
+            end
+            local ctx, ca, ang = rec.ctx, rec.ca, rec.ang
+            for h = 1, NH do
+                local a = ca[h]
+                if a then
+                    local d = (a - ang + 180) % 360 - 180
+                    if d < 10 and d > -10 then bump(s, ctx, h, -2, now + 3) end
+                end
+            end
+            local off = wrap180(ang - rec.ref)
+            if off >= 10 or off <= -10 then
+                for c = 1, 4 do
+                    s.mirO[c] = -off
+                    s.mirT[c] = now + 5
+                end
+            end
+            s.rescore = true
+            R.dirty = true
+        elseif hit and head then
+            R.hits = R.hits + 1
+            R.legitHit = R.legitHit + 1
+            R.dirty = true
+            Resolver.aiObserve(Resolver.aiGet(s), wrap180(rec.ang - rec.lby), rec.ctx)
+            Resolver.aiLive = (Resolver.aiLive or 0) + 1
+        end
+        return
+    end
+
+    local ctx = rec.ctx
+    local ca, ang = rec.ca, rec.ang
+
+    local directHyp = rec.hyp == 9 or rec.hyp == 10
+    local forceKeep = cfg.body_lock ~= false and directHyp
+        and (s.forceMiss or 0) < 4
+
+    if hit then
+        s.misses = 0
+        s.streak = 0
+        s.ctxMiss[ctx] = 0
+        s.pin = 0
+        if head then
+            R.hits = R.hits + 1
+            if rec.retry and rec.head and s.ab < 3 then s.ab = s.ab + 1 end
+            s.pin = 0
+            if rec.arms ~= nil then armsFit(Arms.truth, rec.arms, ang) end
+            for h = 1, NH do
+                local a = ca[h]
+                if a then
+                    local d = (a - ang + 180) % 360 - 180
+                    if d < 10 and d > -10 then
+                        bump(s, ctx, h, h == hyp and 2 or 1.25, 0)
+                        G_HIT[h] = G_HIT[h] + 1
+                        recalcBonus(h)
+                    end
+                end
+            end
+            local memL, memE, memT = s.memL, s.memE, s.memT
+            if hyp == 6 or hyp == 7 then
+                memL[ctx] = false
+                memE[ctx] = false
+                memT[ctx] = 0
+            else
+                local offL, offE = wrap180(ang - rec.lby), wrap180(ang - rec.ref)
+                for c = 1, 4 do
+                    if c == ctx or memT[c] == 0 then
+                        memL[c] = offL
+                        memE[c] = offE
+                        memT[c] = now
+                    end
+                end
+            end
+            if cfg.res_failed then
+                local list = s.failed
+                for i = #list, 1, -1 do
+                    local f = list[i]
+                    local d = (f.a - ang + 180) % 360 - 180
+                    if d < 3 and d > -3 then table_remove(list, i) end
+                end
+            end
+            if cfg.res_auto and hyp >= 1 then
+                local k = (ctx - 1) * NF + H_FAM[hyp]
+                s.fam[k] = (s.fam[k] or 0) + 1.5
+                if (s.famK[k] or 0) > 0 then s.famK[k] = 0 end
+            end
+            Resolver.aiObserve(Resolver.aiGet(s), wrap180(ang - rec.lby), ctx)
+            Resolver.aiLive = (Resolver.aiLive or 0) + 1
+            s.rev[ctx] = s.rev[ctx] + 1
+            if type(rec.ref) == "number" then Resolver.F.landed(s, wrap180(ang - rec.ref)) end
+            local hh = rec.hyp
+            if hh ~= nil and hh >= 26 and hh <= 29 then
+                s.staticHyp = hh
+                s.staticLock = now + 3.5
+            end
+            if hh ~= nil and s.uniPin ~= nil and hh == s.uniPin then
+                s.uniLock = hh
+                s.uniLockUntil = now + 3.5
+                s.uniMissN = 0
+            end
+            if Resolver.F.reset ~= nil then Resolver.F.reset(s, ctx) end
+            R.dirty = true
+        elseif rec.head then
+            bump(s, ctx, hyp, -0.75, nil)
+        end
+        return
+    end
+
+    if not resolverMiss then return end
+    if s.uniPin ~= nil and rec.hyp ~= nil and rec.hyp == s.uniPin
+        and UNI_LADDER[s.uniStep or 1] == rec.hyp then
+        s.uniStep = (s.uniStep or 1) + 1
+        s.uniMissN = 0
+        s.uniMissAt = now
+        if s.uniLock == rec.hyp then s.uniLock = nil end
+    end
+    if rec.rev ~= s.rev[ctx] then return end
+    do
+        local bad = s.badA
+        if not forceKeep then
+            if bad == nil then
+                bad = {}
+                s.badA = bad
+                s.badN = 0
+            end
+            local n = (s.badN or 0) % 11 + 1
+            s.badN = n
+            bad[n] = { a = ang, t = now + 4 }
+        end
+    end
+    do
+        local ref = rec.ref
+        if type(ref) == "number" and type(ang) == "number" then
+            Resolver.F.mark(s, ctx, wrap180(ang - ref), now)
+        end
+    end
+    s.rev[ctx] = s.rev[ctx] + 1
+    R.misses = R.misses + 1
+    s.rescore = true
+    R.dirty = true
+
+    if cfg.res_failed and not forceKeep then
+        local list = s.failed
+        list[#list + 1] = { a = ang, p = s.pitch, b = not rec.head, c = ctx, e = now + 3 }
+        if #list > 16 then table_remove(list, 1) end
+    end
+    if cfg.res_auto and hyp >= 1 and not forceKeep then
+        local k = (ctx - 1) * NF + H_FAM[hyp]
+        s.fam[k] = (s.fam[k] or 0) - 1
+    end
+    if hyp >= 1 and H_FAM[hyp] ~= nil and not forceKeep then
+        local fk = (ctx - 1) * NF + H_FAM[hyp]
+        local strikes = (s.famK[fk] or 0) + 1
+        if strikes > 6 then strikes = 6 end
+        s.famK[fk] = strikes
+        s.famB[fk] = now + 1.0 * (2 ^ (strikes - 1))
+        if hyp == 25 then
+            s.predHits = 0
+            s.predMiss = (s.predMiss or 0) + 1
+        end
+    end
+
+    if cfg.brute_cycle then
+        local cm = s.ctxMiss[ctx] + 1
+        s.ctxMiss[ctx] = cm
+        if cm % cfg.cycle_after == 0 then
+            local stage = s.bruteStage[ctx] % 4 + 1
+            s.bruteStage[ctx] = stage
+            s.pin = 14 + stage
+            s.pinUntil = now + 0.8
+        end
+    end
+
+    local streak = s.streak + 1
+    s.streak = streak
+    if rec.head and mode == 5 then
+        local h = rec.hyp
+        local w = s.testWin
+        if h == 25 then
+            s.testWin = h
+            s.pin = h
+            s.pinUntil = now + 0.55
+            w = h
+        end
+        if w ~= nil then
+            s.testWin = w
+            s.testUntil = now + 1.2
+        end
+    end
+
+    if rec.head then
+        if rec.retry then
+            s.pin = 0
+            if s.ab > 0 then s.ab = s.ab - 1 end
+            if s.ab == 0 then
+                local nextAt = streak * 2
+                if nextAt > 64 then nextAt = 64 end
+                s.abNext = nextAt
+            end
+        else
+            if s.ab == 0 and streak >= s.abNext then s.ab = 1 end
+            if s.ab >= 1 then
+                s.pin = hyp
+                s.pinUntil = now + 0.3
+                return
+            end
+        end
+    end
+    s.misses = s.misses + 1
+    s.lastMiss = now
+
+    for h = 1, NH do
+        local a = ca[h]
+        if a then
+            local d = (a - ang + 180) % 360 - 180
+            if d < 10 and d > -10 and not (forceKeep and (h == 9 or h == 10)) then
+                bump(s, ctx, h, h == hyp and -3 or -2, now + 3)
+                G_MISS[h] = G_MISS[h] + 1
+                recalcBonus(h)
+                if h == 1 then s.memL[ctx] = false elseif h == 2 then s.memE[ctx] = false end
+            end
+        end
+    end
+    local off = wrap180(ang - rec.ref)
+    local mirO, mirT = s.mirO, s.mirT
+    for c = 1, 4 do
+        if off >= 10 or off <= -10 then
+            mirO[c] = -off
+            mirT[c] = now + 5
+        else
+            mirT[c] = 0
+        end
+    end
+    if off >= 10 or off <= -10 then
+        s.pin = 19
+        s.pinUntil = now + 0.6
+        s.rescore = true
+    end
+end
+
+local F = { burned = {} }
+Resolver.F = F
+
+local F_SLOTS = 4
+
+function F.mag(s)
+    local dd = s.dd
+    if type(dd) == "number" and math_abs(dd) >= 20 then
+        return clamp(math_abs(dd), 20, 86)
+    end
+    if type(s.animOff) == "number" and math_abs(s.animOff) >= 20 then
+        return clamp(math_abs(s.animOff), 20, 86)
+    end
+    local l, r = s.limL, s.limR
+    if type(l) == "number" and type(r) == "number" then
+        local m = math_max(math_abs(l), math_abs(r))
+        if m >= 20 then return clamp(m, 20, 86) end
+    end
+    return 58
+end
+
+function F.build(s, ctx, now)
+    local mag = F.mag(s)
+    local sign = s.winSign or -(s.ddSign or 1)
+    local out = {}
+    local vals = { 1, 0.6, 1.4, 86 / mag }
+    for i = 1, F_SLOTS do
+        local v = math_floor(mag * vals[i] + 0.5)
+        if v > 86 then v = 86 end
+        if v < 10 then v = 10 end
+        local sg = sign
+        if i == 3 then sg = -sign end
+        out[i] = { v = v * sg, hit = false }
+    end
+    s.fseq = out
+    s.fseqAt = now
+    s.fseqMag = mag
+    s.fseqN = F_SLOTS
+    if cfg.log_res then log(string_format("res: rotation rebuilt mag=%.0f sign=%d", mag, sign)) end
+end
+
+function F.cur(s, ctx, now)
+    if s.fseq == nil or s.fseqN ~= F_SLOTS or now - (s.fseqAt or 0) > 5 then F.build(s, ctx, now) end
+    return s.fseq
+end
+
+function F.reset(s, ctx)
+    for k, v in pairs(F.burned) do
+        if k >= ctx * 1000 and k < (ctx + 1) * 1000 then F.burned[k] = nil end
+    end
+    s.fseqI = 0
+    if s.fseq ~= nil then
+        for i = 1, F_SLOTS do
+            local e = s.fseq[i]
+            if e ~= nil then e.hit = false end
+        end
+    end
+end
+
+function F.mark(s, ctx, off, now)
+    if s == nil or type(off) ~= "number" then return end
+    local key = ctx * 1000 + math_floor(off + 500)
+    F.burned[key] = now + 5
+    local seq = s.fseq
+    if seq ~= nil then
+        for i = 1, F_SLOTS do
+            local e = seq[i]
+            if e ~= nil and math_abs(e.v - off) <= 5 then e.hit = true end
+        end
+    end
+end
+
+function F.burnedQ(ctx, off, now)
+    local t = F.burned[ctx * 1000 + math_floor(off + 500)]
+    return t ~= nil and t > now
+end
+
+function F.pick(s, ctx, lastOff, now)
+    local seq = F.cur(s, ctx, now)
+    local startI = (s.fseqI or 0) % F_SLOTS
+    for pass = 1, 2 do
+        for i = 1, F_SLOTS do
+            local idx = (startI + i - 1) % F_SLOTS + 1
+            local e = seq[idx]
+            if e ~= nil and not e.hit and not F.burnedQ(ctx, e.v, now)
+                and (lastOff == nil or math_abs(e.v - lastOff) > 6) then
+                s.fseqI = idx
+                return idx
+            end
+        end
+        if pass == 1 then
+            F.build(s, ctx, now)
+            seq = s.fseq
+            startI = 0
+        end
+    end
+    s.fseqI = 1
+    return 1
+end
+
+function F.landed(s, off)
+    if s == nil or type(off) ~= "number" then return end
+    s.luckOff = off
+    s.luckUntil = clock() + 1.6
+    s.winSign = off >= 0 and 1 or -1
+end
+
+local DT = { groups = {}, n = 0, serial = 0, completed = 0, expired = 0 }
+
+function Resolver.isPeeking(s, now)
+    return s ~= nil and (now < (s.peekUntil or 0) or now < (s.dtLatchUntil or 0))
+end
+
+function Resolver.latchPeek(s, now)
+    if s == nil or cfg.dt_shield == false then return end
+    if s.behindWall == true then return end
+    if not Resolver.isPeeking(s, now) then return end
+    if s.peekYaw == nil then return end
+    s.dtLatchYaw = s.peekYaw
+    s.dtLatchUntil = now + math_min(0.5, cfg.dt_window * 0.001)
+end
+
+function Resolver.flushDT()
+    for _, g in pairs(DT.groups) do g.closed = true end
+    DT.groups = {}
+    DT.n = 0
+end
+
+function Resolver.closeDT(group)
+    if group.closed then return end
+    group.closed = true
+    DT.groups[group.serial] = nil
+    DT.n = DT.n - 1
+    if group.s.dtLock == group then group.s.dtLock = nil end
+end
+
+function Resolver.trackDT(rec, now)
+    local s = rec.s
+    if s == nil then return end
+
+    if cfg.dt_shield ~= false and Resolver.isPeeking(s, now) then
+        Resolver.latchPeek(s, now)
+        return
+    end
+    local group = s.dtLock
+    if group == nil or group.closed or group.sent >= 2 or now >= group.lockUntil
+        or group.ctx ~= rec.ctx or group.life ~= s.life or group.hyp ~= rec.hyp then
+        if DT.n >= 32 then
+            local oldest, oldestAt = nil, nil
+            for _, g in pairs(DT.groups) do
+                if oldestAt == nil or g.started < oldestAt then
+                    oldest, oldestAt = g, g.started
+                end
+            end
+            if oldest ~= nil then
+                DT.expired = DT.expired + 1
+                Resolver.closeDT(oldest)
+            end
+        end
+        DT.serial = DT.serial + 1
+        group = {
+            serial = DT.serial, s = s, life = s.life, ctx = rec.ctx, hyp = rec.hyp,
+            started = now, lockUntil = now + cfg.dt_window * 0.001, deadline = now + 2,
+            sent = 0, results = {}, closed = false,
+        }
+        DT.groups[DT.serial] = group
+        DT.n = DT.n + 1
+        s.dtLock = group
+    end
+    group.sent = group.sent + 1
+    rec.dtGroup = group
+end
+
+function Resolver.finishDT(group, now)
+    local results = group.results
+    local hitRec, missRec = nil, nil
+    for i = 1, #results do
+        local r = results[i]
+        if r.hit then
+            if hitRec == nil or (r.head and not hitRec.head) then hitRec = r end
+        elseif r.resolverMiss then
+            missRec = r
+        end
+    end
+    DT.completed = DT.completed + 1
+    Resolver.closeDT(group)
+    if hitRec ~= nil then
+        Resolver.feedback(hitRec.rec, true, hitRec.head, false, now)
+    elseif missRec ~= nil then
+        Resolver.feedback(missRec.rec, false, missRec.head, true, now)
+    end
+    publishProbe()
+end
+
+function Resolver.hindsight(s, rec, hit, head, now)
+    if s == nil or rec == nil or not hit or not head then return end
+    local h = rec.hyp
+    if h == nil or h <= 0 then return end
+    s.hitHyp = h
+    s.hitHypUntil = now + 0.7
+    if h == 25 then
+        s.predHits = math_min((s.predHits or 0) + 1, 4)
+        s.predMiss = 0
+    end
+    local off = wrap180((rec.ang or 0) - (rec.ref or 0))
+    s.hitOff = off
+    s.hitOffUntil = now + 1.1
+    local prev = s.lastOff
+    local prevAt = s.lastOffAt or -100
+    if prev ~= nil and now - prevAt < 1.6 then
+        local d = off - prev
+        if d > 180 then d = d - 360 elseif d < -180 then d = d + 360 end
+        if d < 12 and d > -12 then
+            s.directOff = off
+            s.directUntil = now + 1.4
+            s.directHits = (s.directHits or 0) + 1
+        end
+    end
+    s.lastOff = off
+    s.lastOffAt = now
+end
+
+function Resolver.result(rec, hit, head, resolverMiss, now, reasonKey)
+    local R = Resolver
+    if hit then
+        R.spreadUntil = 0
+        R.spreadP = nil
+    end
+    if not hit and reasonKey ~= nil then
+        local key = reasonKey
+        if R.reasonN[key] == nil then key = "unknown" end
+        R.reasonN[key] = R.reasonN[key] + 1
+        resolverMiss = key == "resolver"
+        if key == "spread" then
+            R.spreadUntil = now + 0.6
+            R.spreadP = rec.s ~= nil and rec.s.player or nil
+        end
+    end
+    publishProbe()
+    if hit and head then Resolver.hindsight(rec.s, rec, hit, head, now) end
+    if cfg.dt_shield ~= false and Resolver.isPeeking(rec.s, now) then
+        Resolver.latchPeek(rec.s, now)
+        if rec.dtGroup ~= nil then
+            Resolver.closeDT(rec.dtGroup)
+            rec.dtGroup = nil
+        end
+        if hit or resolverMiss then
+            Resolver.feedback(rec, hit, head, resolverMiss, now)
+            publishProbe()
+        end
+        return
+    end
+    local group = rec.dtGroup
+    if group == nil or group.closed then
+        if hit or resolverMiss then
+            Resolver.feedback(rec, hit, head, resolverMiss, now)
+            publishProbe()
+        end
+        return
+    end
+    rec.dtGroup = nil
+    local results = group.results
+    results[#results + 1] = { rec = rec, hit = hit, head = head, resolverMiss = resolverMiss }
+    if #results < group.sent then
+        if now >= group.deadline then
+            DT.expired = DT.expired + 1
+            Resolver.closeDT(group)
+        end
+        return
+    end
+    if group.sent < 2 and now < group.lockUntil then return end
+    Resolver.finishDT(group, now)
+end
+
+function Resolver.directResult(rec, hit, reasonKey)
+    if rec == nil or cfg.body_lock == false then return end
+    local s = rec.s
+    local R = Resolver
+    if s == nil or s.life ~= rec.life or R.states[s.key] ~= s then return end
+    local hyp = rec.hyp
+    if hit then
+        if hyp == 8 then
+            s.forceHold = hyp
+        else
+            s.forceHold = nil
+            if hyp == 9 then s.directFlip = true
+            elseif hyp == 10 then s.directFlip = false end
+        end
+        s.forceMiss = 0
+        return
+    end
+    if reasonKey == "spread" or reasonKey == "occlusion" or reasonKey == "death" then return end
+    s.forceHold = nil
+
+    local m = (s.forceMiss or 0) + 1
+    if m >= 7 then
+        s.forceMiss, s.directFlip = 0, false
+    else
+        s.forceMiss = m
+        if m == 2 or m == 3 then
+            s.directFlip = not s.directFlip
+            R.directFlips = (R.directFlips or 0) + 1
+        end
+    end
+    s.pin = 0
+    s.rescore = true
+end
+
+function Resolver.sweepDT(now)
+    for _, g in pairs(DT.groups) do
+        if #g.results >= g.sent and (g.sent >= 2 or now >= g.lockUntil) then
+            Resolver.finishDT(g, now)
+        elseif now >= g.deadline then
+            DT.expired = DT.expired + 1
+            Resolver.closeDT(g)
+        end
+    end
+end
+
+function Resolver.describe(s)
+    local hyp = s.hyp
+    if hyp == 0 then return "OFF", 0 end
+    local off = math_floor(wrap180(s.ang - s.yaw) + 0.5)
+    local label = H_LABEL[hyp]
+    if hyp == 8 and s.jitter then label = "JIT" end
+    local level = 0
+    if s.misses > 0 then level = 2 elseif hyp <= 2 then level = 1 end
+    return label .. " " .. (off >= 0 and "+" or "") .. off .. "°", level
+end
+
+function Resolver.printStats()
+    local R = Resolver
+    local reasonTotal = 0
+    for _, n in pairs(R.reasonN or {}) do reasonTotal = reasonTotal + n end
+    if R.hits + R.misses == 0 and reasonTotal == 0 then return end
+    local order, hit, miss = {}, {}, {}
+    for h = 1, NH do
+        local label = H_LABEL[h]
+        if hit[label] == nil then
+            hit[label] = 0
+            miss[label] = 0
+            order[#order + 1] = label
+        end
+        hit[label] = hit[label] + G_HIT[h]
+        miss[label] = miss[label] + G_MISS[h]
+    end
+    local parts = {}
+    for i = 1, #order do
+        local label = order[i]
+        if hit[label] + miss[label] >= 0.5 then
+            parts[#parts + 1] = label .. " " .. math_floor(hit[label] + 0.5) .. ":" .. math_floor(miss[label] + 0.5)
+        end
+    end
+    log("resolver: " .. R.hits .. " head hits, " .. R.misses .. " resolver misses this session")
+    local reasons = {}
+    for _, key in ipairs({ "resolver", "spread", "death", "occlusion", "unknown" }) do
+        local n = R.reasonN[key] or 0
+        if n > 0 then reasons[#reasons + 1] = key .. " " .. n end
+    end
+    if #reasons > 0 then log("miss reasons: " .. table_concat(reasons, "  ")) end
+    if #parts > 0 then log("hypotheses (hit:miss)  " .. table_concat(parts, "  ")) end
+    local bestLabel, bestRate, bestN = nil, 0, 0
+    for i = 1, #order do
+        local label = order[i]
+        local hn, mn = hit[label], miss[label]
+        if hn + mn >= 5 and hn / (hn + mn) > bestRate then
+            bestLabel, bestRate, bestN = label, hn / (hn + mn), hn + mn
+        end
+    end
+    if bestLabel ~= nil then
+        log("statistics trust: " .. bestLabel .. " (" .. math_floor(bestRate * 100 + 0.5)
+            .. "% over " .. math_floor(bestN + 0.5) .. " shots)")
+    end
+end
+
+function Resolver.loadStats()
+    local data = dbRead(DB_RESOLVER)
+    if type(data) ~= "table" or data.v ~= 1 or type(data.hit) ~= "table" or type(data.miss) ~= "table" then return end
+    for h = 1, NH do
+        local a = tonumber(data.hit[h] or data.hit[tostring(h)])
+        local b = tonumber(data.miss[h] or data.miss[tostring(h)])
+        if a ~= nil and b ~= nil and a >= 0 and b >= 0 then
+            G_HIT[h] = a * 0.6
+            G_MISS[h] = b * 0.6
+            recalcBonus(h)
+        end
+    end
+    local lh, lm = tonumber(data.legitHit), tonumber(data.legitMiss)
+    if lh ~= nil and lm ~= nil then
+        Resolver.legitHit = lh * 0.6
+        Resolver.legitMiss = lm * 0.6
+        if Resolver.legitMiss >= 6 and Resolver.legitMiss > Resolver.legitHit then Resolver.legitOK = false end
+    end
+end
+
+function Resolver.saveStats()
+    local R = Resolver
+    R.dirty = false
+    local hit, miss = {}, {}
+    for h = 1, NH do
+        local a, b = G_HIT[h], G_MISS[h]
+        if a + b > 200 then
+            local k = 200 / (a + b)
+            a = a * k
+            b = b * k
+            G_HIT[h] = a
+            G_MISS[h] = b
+        end
+        hit[h] = math_floor(a * 100 + 0.5) / 100
+        miss[h] = math_floor(b * 100 + 0.5) / 100
+    end
+    dbWrite(DB_RESOLVER, { v = 1, hit = hit, miss = miss, legitHit = R.legitHit, legitMiss = R.legitMiss })
+end
+
+isHead = function(hitbox)
+    if type(hitbox) == "string" then
+        return string_find(string_lower(hitbox), "head", 1, true) ~= nil
+    end
+    return hitbox == 1
+end
+
+isBody = function(hitbox)
+    if type(hitbox) == "string" then
+        local h = string_lower(hitbox)
+        return string_find(h, "chest", 1, true) ~= nil or string_find(h, "pelvis", 1, true) ~= nil
+            or string_find(h, "torso", 1, true) ~= nil or string_find(h, "stomach", 1, true) ~= nil
+            or string_find(h, "body", 1, true) ~= nil
+    end
+    return hitbox == 2 or hitbox == 3
+end
+
+for i = 1, 32 do
+    local ca = {}
+    for h = 1, NH do ca[h] = false end
+    Shots.pool[i] = {
+        used = false, id = nil, t = 0, s = nil, life = 0, hyp = 0, ctx = 1, rev = 0,
+        ang = 0, lby = 0, ref = 0, ca = ca, head = false, legit = false, retry = false, name = "?", hitbox = nil, point = nil, text = nil,
+        vpos = nil, arms = nil,
+    }
+end
+
+function Shots.fire(id, s, name, hitbox, point, now)
+    local S = Shots
+    local c = S.cursor % S.size + 1
+    S.cursor = c
+    local rec = S.pool[c]
+    if rec.id ~= nil and S.byId[rec.id] == rec then S.byId[rec.id] = nil end
+    rec.used = true
+    rec.id = id
+    rec.t = now
+    rec.s = s
+    rec.name = name
+    rec.hitbox = hitbox
+    rec.point = point
+    rec.head = isHead(hitbox)
+    rec.text = nil
+    rec.vpos = nil
+    rec.arms = nil
+    if s ~= nil then rec.vpos = s.pos end
+    if id ~= nil then
+        S.byId[id] = rec
+        S.ids = true
+    end
+    if s ~= nil and Resolver.active and cfg.res then
+        rec.life = s.life
+        rec.legit = s.legit
+        rec.hyp = s.hyp
+        rec.ctx = s.ctx
+        rec.rev = s.rev[s.ctx]
+        rec.ang = s.ang
+        rec.lby = s.lby
+        rec.ref = s.ref
+        rec.retry = s.hyp ~= 0 and s.pin == s.hyp and now < s.pinUntil
+        rec.arms = s.arms
+        if s.hyp == 0 then
+            rec.ang = s.yaw
+            local ok, tgt = pcall(rage.get_target)
+            if ok and type(tgt) == "table" then
+                local yaw = tgt.resolved_yaw_deg
+                if type(yaw) == "number" and yaw - yaw == 0 and tgt.player ~= nil and keyOf(tgt.player) == s.key then
+                    rec.ang = wrap180(yaw)
+                end
+            end
+        end
+        local a, b = rec.ca, s.ca
+        for h = 1, NH do a[h] = b[h] end
+        if s.hyp ~= 0 then rec.text = Resolver.describe(s) end
+        return rec
+    else
+        rec.hyp = 0
+        rec.life = -1
+        rec.retry = false
+    end
+    return rec
+end
+
+function Shots.take(id, s, now)
+    local S = Shots
+    local rec = nil
+    if id ~= nil then rec = S.byId[id] end
+    if rec == nil and not (id ~= nil and id ~= 0 and S.ids) then
+        local pool = S.pool
+        local oldest = nil
+        for i = 1, S.size do
+            local r = pool[i]
+            if r.used and now - r.t <= 2 and (s == nil or r.s == nil or r.s == s) then
+                if oldest == nil or r.t < oldest.t then oldest = r end
+            end
+        end
+        rec = oldest
+    end
+    if rec == nil or not rec.used then return nil end
+    rec.used = false
+    if rec.id ~= nil and S.byId[rec.id] == rec then S.byId[rec.id] = nil end
+    if now - rec.t > 5 then return nil end
+    return rec
+end
+
+local REASONS = {
+    resolver = true, spread = true, occlusion = true, death = true, unknown = true,
+    ["death local"] = true, ["local death"] = true, occluded = true,
+    ["resolver miss"] = true, ["?"] = true,
+}
+
+local function field(t, k) return t[k] end
+get = function(t, k)
+    local ok, v = pcall(field, t, k)
+    if ok then return v end
+    return nil
+end
+
+readEvent = function(a, b, c, d)
+    Config.EV.target = nil
+    Config.EV.id = nil
+    Config.EV.hitbox = nil
+    Config.EV.damage = nil
+    Config.EV.reason = nil
+    Config.EV.hp = nil
+    Config.EV.point = nil
+    if type(a) == "table" then
+        local target, id, hitbox, reason = get(a, "target"), get(a, "id"), get(a, "hitbox"), get(a, "reason")
+        if target ~= nil or id ~= nil or hitbox ~= nil or reason ~= nil then
+            Config.EV.target = target
+            Config.EV.hitbox = hitbox
+            Config.EV.reason = reason
+            Config.EV.damage = get(a, "damage")
+            Config.EV.hp = get(a, "health_remaining")
+            Config.EV.point = get(a, "point")
+            if type(id) == "string" then id = tonumber(id) or id end
+            if type(id) == "number" or type(id) == "string" then Config.EV.id = id end
+            return
+        end
+    end
+    Config.EV.target = a
+    if type(b) == "string" then
+        if REASONS[string_lower(b)] then Config.EV.reason = b else Config.EV.hitbox = b end
+    elseif type(b) == "number" then
+        Config.EV.hitbox = b
+    end
+    if type(c) == "number" then Config.EV.damage = c end
+    if type(d) == "string" then
+        Config.EV.reason = d
+    elseif type(c) == "string" then
+        Config.EV.reason = c
+    end
+end
+
+targetName = function(target, s, rec)
+    if s ~= nil and s.name ~= nil then return s.name end
+    if rec ~= nil and rec.name ~= nil and rec.name ~= "?" then return rec.name end
+    if type(target) == "string" then return target end
+    if target ~= nil and type(target) ~= "number" then
+        local ok, n = pcall(readName, target)
+        if ok and type(n) == "string" then return n end
+    end
+    if target ~= nil then
+        local ok, info = pcall(get_info, target)
+        if ok and type(info) == "table" and type(info.name) == "string" then return info.name end
+    end
+    return "?"
+end
+end
+
+local function missReasonKey(value)
+    if value == nil then return nil end
+    local r = string_lower(tostring(value))
+    r = r:match("^%s*(.-)%s*$")
+    if r == "" or r == "?" or r == "nil" then return "unknown" end
+    if r == "resolver" or r == "resolver miss" then return "resolver" end
+    if r == "spread" then return "spread" end
+    if r == "death" or r == "death local" or r == "local death" then return "death" end
+    if r == "occlusion" or r == "occluded" then return "occlusion" end
+    return "unknown"
+end
+
+local released = false
+local tickN = 0
+local driver = nil
+
+Actions.panic = function()
+    cfg.res = false
+    cfg.body_lock = false
+    cfg.pre_shoot = false
+    pcall(Resolver.releaseAll)
+    pcall(Resolver.syncEngine, false)
+    notifyText("overrides released")
+end
+
+local function onAimFire(a, b, c, d)
+    if released then return end
+    local ok, err = pcall(function()
+        readEvent(a, b, c, d)
+        local now = clock()
+        local target, id, hitbox, point = Config.EV.target, Config.EV.id, Config.EV.hitbox, Config.EV.point
+        local s = Resolver.fromTarget(target)
+        if s == nil and Resolver.active then s = Resolver.target end
+        if s ~= nil then
+            s.rescore = true
+            s.pendingPin = true
+        end
+        if s ~= nil and cfg.dt_shield ~= false then Resolver.latchPeek(s, now) end
+        local rec = Shots.fire(id, s, targetName(target, s, nil), hitbox, point, now)
+        if rec ~= nil and cfg.res ~= true and Force.p ~= nil and Force.p == target then
+            rec.forceKind, rec.forceAltN = Force.kind, Force.altN
+            rec.forceP, rec.forceGen = Force.p, Force.gen
+        end
+        if rec ~= nil and cfg.dt_track and rec.s ~= nil and cfg.res and Resolver.active then
+            Resolver.trackDT(rec, now)
+        end
+        if cfg.log_res then
+            log(string_format("[res] fire %s in %s dmg=%s",
+                tostring(targetName(target, s, nil)), tostring(hitbox),
+                tostring(Config.EV.damage)), 190, 200, 255)
+        end
+    end)
+    if not ok then warn("莲儿 aim_fire: " .. tostring(err)) end
+end
+
+local function onAimResult(hit, a, b, c, d)
+    if released then return end
+    local ok, err = pcall(function()
+        readEvent(a, b, c, d)
+        local now = clock()
+        local target, id, hitbox = Config.EV.target, Config.EV.id, Config.EV.hitbox
+        local reason = Config.EV.reason
+        local reasonKey = missReasonKey(reason)
+        local s = Resolver.fromTarget(target)
+        local rec = Shots.take(id, s, now)
+        if s == nil and rec ~= nil then s = rec.s end
+        if hitbox == nil and rec ~= nil then hitbox = rec.hitbox end
+        local head = isHead(hitbox)
+        local resolverMiss = (not hit) and reasonKey == "resolver"
+        if rec ~= nil and cfg.res ~= true and rec.forceKind ~= nil then
+            Force.result(rec, hit, reasonKey)
+        end
+        if rec ~= nil and rec.s ~= nil and cfg.res and cfg.body_lock ~= false then
+            Resolver.directResult(rec, hit, reasonKey)
+        end
+        if rec ~= nil and rec.s ~= nil and cfg.res and Resolver.active then
+            Resolver.result(rec, hit, head, resolverMiss, now, reasonKey)
+        end
+        if s ~= nil and hit then
+            s.hcBonus = math_max(0, (s.hcBonus or 0) - 5)
+        end
+
+        if cfg.log_res and type(log) == "function" then
+            log(string_format("[res] %s %s dmg=%s hp=%s",
+                hit and "hit" or "miss", tostring(hitbox),
+                tostring(Config.EV.damage), tostring(Config.EV.hp)), 190, 200, 255)
+        end
+    end)
+    if not ok then warn("莲儿 aim result: " .. tostring(err)) end
+end
+
+if type(client) == "table" and type(client.set_event_callback) == "function" then
+    pcall(client.set_event_callback, "aim_fire", onAimFire)
+    pcall(client.set_event_callback, "aim_hit", function(a, b, c, d)
+        onAimResult(true, a, b, c, d)
+    end)
+    pcall(client.set_event_callback, "aim_miss", function(a, b, c, d)
+        onAimResult(false, a, b, c, d)
+    end)
+    pcall(client.set_event_callback, "shutdown", function()
+        pcall(Resolver.releaseAll)
+    end)
+end
+
+local function step()
+    if released then return end
+    tickN = tickN + 1
+    local now = clock()
+    pcall(Clantag.poll, now)
+    if tickN % 16 == 0 and localPlayer ~= nil then
+        local okAlive, alive = pcall(entity.is_alive, localPlayer)
+        if okAlive and not alive and Resolver.active then pcall(Resolver.releaseAll) end
+    end
+
+    if cfg.res and Force.p ~= nil then pcall(Force.release) end
+    local okEngine, errEngine = pcall(Resolver.syncEngine, cfg.res == true)
+    if not okEngine then warn("莲儿 engine: " .. tostring(errEngine)) end
+    if cfg.res then
+        local okTick, errTick = pcall(Resolver.tick, now, tickN)
+        if not okTick then warn("莲儿 resolver: " .. tostring(errTick)) end
+    elseif Resolver.active then
+        pcall(Resolver.releaseAll)
+    end
+    if not cfg.res then pcall(Force.poll, now) end
+    if Resolver.dirty and now >= (Resolver.saveAt or 0) then
+        Resolver.saveAt = now + 30
+        pcall(Resolver.saveStats)
+    end
+end
+
+if type(events) == "table" and type(events.on_tick) == "function" then
+    local ok, err = pcall(function()
+        events.on_tick(function() step() end)
+    end)
+    if ok then driver = "events.on_tick" else warn("莲儿 tick: " .. tostring(err)) end
+end
+
+if driver == nil then
+    local okRS, runService = pcall(function() return game:GetService("RunService") end)
+    if okRS and runService ~= nil and runService.Heartbeat ~= nil then
+        local acc, lastAt = 0, 0
+        runService.Heartbeat:Connect(function()
+            local now = clock()
+            local dt = lastAt == 0 and 0 or (now - lastAt)
+            lastAt = now
+            if dt > 0.5 then dt = 0.5 end
+            acc = acc + dt
+            local n = 0
+            while acc >= 0.015625 and n < 4 do
+                acc = acc - 0.015625
+                n = n + 1
+                step()
+            end
+        end)
+        driver = "RunService.Heartbeat"
+    end
+end
+
+if type(getgenv) == "function" then
+    local ok, genv = pcall(getgenv)
+    if ok and type(genv) == "table" then
+        if type(genv.lianerRelease) == "function" then
+            pcall(genv.lianerRelease)
+        end
+        genv.lianerPanic = function()
+            pcall(Actions.panic)
+        end
+        genv.lianerRelease = function()
+            released = true
+            pcall(Resolver.releaseAll)
+        end
+    end
+end
+
+pcall(Resolver.loadStats)
+
+pcall(function()
+    if type(getgenv) ~= "function" then return end
+    local genv = getgenv()
+    local probe = type(genv) == "table" and genv.__lianer_benchmark or nil
+    if type(probe) ~= "table" then return end
+    probe.set = function(k, v) cfg[k] = v end
+end)
+pcall(Resolver.syncEngine, false)
+
+if driver == nil then
+    warn("莲儿: no tick driver")
+else
+    print("[莲儿] loaded, driver " .. tostring(driver) .. ", tag " .. tostring(cfg.ctag_text))
+    print("credits to phobia")
+end
